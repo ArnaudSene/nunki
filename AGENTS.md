@@ -16,11 +16,18 @@ generate application code. If a change starts to look like project generation,
 it is out of scope — say so rather than build it.
 
 `SPEC.md` at the repository root is the authority on what the system does and
-why. It is the one file written in French, by choice. Read the section your
-change touches before changing anything, and cite the section number in doc
-comments (`SPEC 4.1 bis`, `SPEC 4.5`). If the code and
-the spec disagree, one of the two is wrong and the discrepancy is the finding
-— do not silently pick a side.
+why. It is written in French, by choice, as is `design/`. Read the section
+your change touches before changing anything, and cite the section number in
+doc comments (`SPEC 4.1 bis`, `SPEC 4.5`). If the code and the spec disagree,
+one of the two is wrong and the discrepancy is the finding — do not silently
+pick a side.
+
+**`SPEC.md` is being replaced by `design/`.** Until `design/STATE.md`
+records gate G12, `SPEC.md` stays the reference for the code, and
+`design/` is the specification being written, not yet a reference for a
+change. After G12, once the code cites `design/`'s identifiers instead of
+`SPEC.md`'s sections, `design/` is the only specification and `SPEC.md` is
+removed.
 
 ## 2. Language
 
@@ -28,10 +35,13 @@ Everything that lands in this repository or on the forge is **English**:
 source, comments, doc comments, documentation, commit messages, pull request
 titles and descriptions, issue text, review comments.
 
-The exceptions, both deliberate: `SPEC.md`, and the HQ files that live outside
-this repository, under `hq/` in this project's own home — the one
-`nunki sessions` names (journal, dashboard, discussions)
-— those belong to the project's owner and stay in French.
+The exceptions, all deliberate: `SPEC.md`; `design/`, the specification in
+the design guide's format (`language: fr` in `design.config.yaml`), whose
+identifiers, names meant for code and acceptance criteria (Gherkin) stay in
+English; and the HQ files that live outside this repository, under `hq/` in
+this project's own home — the one `nunki sessions` names (journal,
+dashboard, discussions) — those belong to the project's owner and stay in
+French.
 
 ## 3. Git
 
