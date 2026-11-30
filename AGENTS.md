@@ -23,11 +23,14 @@ one of the two is wrong and the discrepancy is the finding — do not silently
 pick a side.
 
 **`SPEC.md` is being replaced by `design/`.** Until `design/STATE.md`
-records gate G12, `SPEC.md` stays the reference for the code, and
-`design/` is the specification being written, not yet a reference for a
-change. After G12, once the code cites `design/`'s identifiers instead of
-`SPEC.md`'s sections, `design/` is the only specification and `SPEC.md` is
-removed.
+records gate G12, `design/` is the specification being written, not yet a
+reference for a change. Until the code cites `design/`'s identifiers, a
+migration that follows gate G12, `SPEC.md` stays the reference for the
+code. Until G12, no change alters the behaviour `SPEC.md` describes,
+except small fixes and a security fix the owner has approved. `design/`
+changes only in a design session the owner leads. After G12, once the code
+cites `design/`'s identifiers instead of `SPEC.md`'s sections, `design/` is
+the only specification and `SPEC.md` is removed.
 
 ## 2. Language
 
@@ -248,8 +251,8 @@ are allowed to implement:
 - If part of the work is blocked, finish everything else and say plainly what
   is left and why.
 - When a decision genuinely belongs to the owner — an architecture fork, a
-  naming convention, anything that changes `SPEC.md` — put the options and a
-  recommendation in front of the owner and wait. Everything else, decide and
-  move.
+  naming convention, anything that changes `SPEC.md` or `design/` — put the
+  options and a recommendation in front of the owner and wait. Everything
+  else, decide and move.
 - Uncertainty is stated once, plainly, and then the work continues under a
   named assumption.

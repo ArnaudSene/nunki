@@ -2,12 +2,12 @@
 
 | Statut | Version | Date | Gate |
 |---|---|---|---|
-| Validé | 1.0 | 2026-11-29 | G1 : validée le 2026-11-29 |
+| Validé | 1.1 | 2026-11-30 | G1 : validée le 2026-11-29, révisée le même jour après la relecture de sa pull request (Q1.33 à Q1.37), revalidée le 2026-11-30 |
 
 **Sigles et préfixes**, développés une fois pour tout le document : SRC (Source), SH (Stakeholder, partie prenante), BO (Business Objective, objectif métier), C (Constraint, contrainte), H (Hypothesis, hypothèse), R (Risk, risque), OD (Open Decision, décision ouverte), UC (Use Case, cas d'utilisation), AC (Acceptance Criterion, critère d'acceptation), ADR (Architecture Decision Record), IA (intelligence artificielle), HQ (Headquarters, le poste de commandement), API (Application Programming Interface), CI (Continuous Integration, intégration continue), BDD (Behavior-Driven Development), WSL (Windows Subsystem for Linux), uid (user identifier, l'identifiant numérique d'un utilisateur).
 
 > **Ce que décrit `design/`** : le nunki **amélioré**, et non une copie des
-> sources (décideur, 2026-11-28, réponse à Q1.6 reformulée). Trois apports y
+> sources (décideur, 2026-11-28, réponse à Q1.6 reformulée). Ces apports y
 > concourent :
 >
 > - **L'existant** est SRC-1 (SRC, Source) : `SPEC.md`, lu au commit
@@ -34,6 +34,8 @@
 >   (Q1.7 à Q1.25, `STATE.md` § 4) sont reportées ici.
 > - **La relecture critique du 2026-11-29** est traitée. Le décideur a
 >   répondu le même jour à toutes les questions de G1, Q1.26 à Q1.32.
+> - **La relecture de la pull request de G1**, le 2026-11-29, est traitée
+>   aussi : le décideur a répondu le même jour à Q1.33 à Q1.37.
 >
 > Ce que les sources ne disent pas est marqué *proposition IA (intelligence
 > artificielle)*, porté comme hypothèse (`H-n`), ou marqué **[seuil à
@@ -55,12 +57,16 @@
 > **Contrairement à** nunki tel qu'il est construit aujourd'hui, dont le
 > résultat satisfait mais dont les missions sont trop longues, et aux outils
 > qui isolent un agent sans garantir qu'il ne peut pas pousser, le nunki
-> amélioré garde toutes les garanties de l'existant : aucune restriction n'y
+> amélioré garde les garanties de l'existant sur les agents : aucune restriction n'y
 > repose sur le harnais, et aucun agent n'y pousse, n'y fusionne ni n'y
 > accepte un risque. Il y ajoute l'amont et l'aval de la mission.
 
-**Approuvée par le décideur le 2026-11-29 (Q1.26 a).** C'est le texte de
-l'orchestrateur après la relecture critique. Sources :
+**Approuvée par le décideur le 2026-11-29 (Q1.26 a), puis amendée par lui le
+même jour (Q1.34 a)** : « garde les garanties de l'existant sur les agents »
+remplace « garde toutes les garanties de l'existant », puisque la fusion
+humaine en était une et que la cible la remplace (périmètre 20). Le texte
+amendé est approuvé avec la revalidation de G1, le 2026-11-30. C'est le texte de l'orchestrateur après la
+relecture critique. Sources :
 - décideur, 2026-11-22 : les cinq axes, ci-dessous ;
 - décideur, 2026-11-29 : Q1.7 (la fonctionnalité), Q1.8 (les développeurs
   extérieurs), Q1.21 (le guide), Q1.25 (le contrat de spec) ;
@@ -137,21 +143,21 @@ Amorcer un dépôt vide est une mission parmi d'autres, cadrée par un humain
 | Id | Partie prenante | Couche (produit, système, organisation, environnement) | Intérêt | Influence | Représentant |
 |---|---|---|---|---|---|
 | SH-1 | Le décideur : propriétaire du projet nunki et des dépôts qu'il orchestre | produit (utilisateur direct) et organisation (il finance, décide et valide) | Des missions plus courtes, qui produisent moins de code, et dont le résultat est jugé contre sa spécification. Il ne veut perdre ni le contrôle ni la qualité du résultat actuel (décideur, 2026-11-22 ; SRC-1 § 2) | Haute | le décideur |
-| SH-2 | La session HQ : l'assistant IA interactif qui supervise pour le décideur | produit (utilisateur direct, agent) | Savoir à tout moment où en est une mission et quel geste vient ensuite, sans dépendre de son propre contexte, qui se perd. Elle lance, regarde et intervient, mais n'orchestre pas (SRC-1 § 4.2 « Pourquoi un seul verbe », § 4.3). Où tournent l'aide à la spécification et le découpage, dans la session HQ ou dans un agent que nunki lance, se décide en phase 6 (Q1.22) | Moyenne : elle exécute, et ne fait pas ce qui revient à l'humain | le décideur, qui la conduit |
-| SH-3 | Les agents : codeur, intégrateur, agent sécurité (existant, SRC-1 § 2), gardés avec des règles améliorées (Q1.23). Dans la version cible : l'aide à la spécification et le découpage, deux capacités distinctes (Q1.22), et l'agent d'évaluation (décideur, 2026-11-22, axes 1, 2 et 4) | produit (exécutants pilotés par nunki ou par le HQ) | Un cadre clair, et un contrat explicite. Pas de porte qui exige ce que rien n'énonce, car elle « note l'agent sur un secret » (SRC-1 § 2, ligne « commit stage ») | Basse | le décideur, qui porte leurs besoins : ce sont des exécutants logiciels |
+| SH-2 | La session HQ : l'assistant IA interactif qui supervise pour le décideur | produit (utilisateur direct : un assistant IA, qui n'est pas un agent au sens du glossaire, puisque nunki ne le lance pas) | Savoir à tout moment où en est une mission et quel geste vient ensuite, sans dépendre de son propre contexte, qui se perd. Elle lance, regarde et intervient, mais n'orchestre pas (SRC-1 § 4.2 « Pourquoi un seul verbe », § 4.3). Où tournent l'aide à la spécification et le découpage, dans la session HQ ou dans un agent que nunki lance, se décide en phase 6 (Q1.22) | Moyenne : elle exécute, et ne fait pas ce qui revient à l'humain | le décideur, qui la conduit |
+| SH-3 | Les agents : codeur, intégrateur, agent sécurité (existant, SRC-1 § 2), gardés avec des règles améliorées (Q1.23). Dans la version cible : l'aide à la spécification et le découpage, deux capacités distinctes (Q1.22), et l'agent d'évaluation (décideur, 2026-11-22, axes 1, 2 et 4). L'aide à la spécification et le découpage ne sont des agents, au sens du glossaire, que si nunki les lance : leur lieu se décide en phase 6 (Q1.22) | produit (exécutants pilotés par nunki ou par le HQ) | Un cadre clair, et un contrat explicite. Pas de porte qui exige ce que rien n'énonce, car elle « note l'agent sur un secret » (SRC-1 § 2, ligne « commit stage ») | Basse | le décideur, qui porte leurs besoins : ce sont des exécutants logiciels |
 | SH-4 | Les autres humains d'un projet orchestré : l'arbitre désigné d'une mission, le relecteur humain d'une pull request. L'existant les prévoit (SRC-1 § 4.3). Le décideur n'en nomme pas sur ses propres projets (Q1.8, réponse c) ; ils peuvent exister sur ceux des développeurs extérieurs (SH-11) | produit et organisation | Recevoir, à leur nom, les décisions qui leur reviennent : « un arbitrage pour l'un n'est pas un arbitrage pour l'autre » (SRC-1 § 4.3, « `nunki` sait à qui il rend la main ») | Moyenne (*proposition IA* : un arbitre tranche les questions d'une mission) | à identifier, sur les projets de SH-11 |
 | SH-5 | Les projets orchestrés : les dépôts existants du décideur, dont nunki lui-même, et ceux des développeurs extérieurs (SH-11) | système métier | Que rien de nunki n'entre dans leur dépôt hors de ce que l'initialisation y dépose, et qu'aucun travail n'y soit détruit en silence (SRC-1 § 1, § 3.3, § 3.4). Que la version de leur chaîne d'outils soit la leur (axe 5) | Moyenne | le décideur |
 | SH-6 | Les éditeurs de harnais : aujourd'hui celui de Claude Code ; demain OpenCode, Codex ou un autre (SRC-1 § 1) | environnement (fournisseurs) | Leurs conditions d'abonnement et le comportement de leur outil s'imposent au projet (C-2 à C-4) | Haute : un changement de leur outil peut arrêter les missions (R-6) | sans objet |
 | SH-7 | La forge du projet (GitHub) et sa CI (Continuous Integration, intégration continue) | environnement (fournisseurs) | Ne recevoir que des pushes et des pull requests conformes à ses protections. Sa protection de branche tient l'une des restrictions (SRC-1 § 3.2) | Haute | sans objet |
 | SH-8 | Les fournisseurs tiers qu'une mission intègre : API (Application Programming Interface) réelles, paliers de test | environnement (partenaires) | Le respect de leurs conditions d'utilisation : pas de fuzz contre eux (SRC-1 § 2). Un palier de test partagé entre deux missions (SRC-1 § 7) | Moyenne | sans objet |
 | SH-9 | Les lecteurs des pull requests publiées, puisqu'un dépôt se publie | environnement (public) | Lire des pull requests exactes, qui ne les exposent pas au détail d'une faille non corrigée (SRC-1 § 4.5, « Un constat accepté n'est pas un constat corrigé, et la pull request est publiée » ; Q1.29) | Basse | à identifier |
-| SH-10 | Les acteurs hostiles : une dépendance qui injecte un prompt, du code sous revue qui chercherait à fausser son propre jugement | environnement (opposants) | Intérêt opposé : faire sortir un agent de son périmètre, ou faire passer un rouge pour un vert (SRC-1 § 4.1 « un prompt injecté par une dépendance » ; SRC-2 « État », à revérifier) | Moyenne (*proposition IA*) | sans objet ; traités en phase 9 |
+| SH-10 | Les acteurs hostiles : une dépendance qui injecte un prompt, du code malveillant qui entre dans une mission | environnement (opposants) | Intérêt opposé : faire sortir un agent de son périmètre, ou faire passer un rouge pour un vert (SRC-1 § 4.1 « un prompt injecté par une dépendance » ; SRC-2 « État », à revérifier) | Moyenne (*proposition IA*) | sans objet ; traités en phase 9 |
 | SH-11 | Les développeurs extérieurs qui installent les versions publiées de nunki sur leurs propres dépôts (décideur, 2026-11-29, Q1.8 c) | produit (utilisateurs directs) | Un socle « commun à des gens qui travaillent différemment » (SRC-1 § 3.4). Une installation et une ergonomie qui ne supposent ni le HQ du décideur ni ses projets : ils ont leur propre session HQ (*proposition IA*) | Moyenne (*proposition IA* : leurs retours pèsent sur les versions publiées) | à identifier : aucun n'est nommé |
 
 ### Contexte d'usage (esquisse)
 
 Les utilisateurs finaux sont **des développeurs, le décideur (SH-1) et les
-développeurs extérieurs (SH-11), et l'agent IA qui agit pour chacun d'eux
+développeurs extérieurs (SH-11), et l'assistant IA qui agit pour chacun d'eux
 (SH-2)**, et, sur un projet, les humains qu'il désigne (SH-4). Tous passent
 par la ligne de commande, par la forge et par des fichiers. Il n'y a pas d'écran : SRC-1 § 4.2 note que la vue d'ensemble
 graphique est « absente de nunki au départ ». **La phase 5 se réduira donc à
@@ -193,32 +199,33 @@ comme des interventions. Relire le code avant la fusion en est une aussi
 (décideur, 2026-11-29, Q1.27 a).
 
 - **La cible est gardée, et la fusion par nunki en fait partie** (décideur,
-  2026-11-29, Q1.28 a). OD-5, OD-8, OD-15 (échéance : phase 6) et OD-17
+  2026-11-29, Q1.28 a ; périmètre 20). OD-5, OD-8, OD-15 (échéance : phase 6) et OD-17
   (phase 9) sont à trancher avant toute fusion par nunki. La manière dont
   nunki fusionnera reste la proposition de SRC-2, à revalider en phase 2
   (Q1.6).
 - *Proposition IA* (orchestrateur, 2026-11-29) : la phase 2 aura aussi à
   trancher OD-1, OD-3, OD-6 et OD-14.
 - Le décideur reste le point de contrôle par des règles qu'il pose
-  d'avance (C-10 ; décideur, 2026-11-29, Q1.31 a) : la spécification
-  validée, le découpage validé, la livraison automatique déclarée pour le
-  projet, et une politique de risque déclarée (OD-27). Un risque que cette
-  politique ne couvre pas est une intervention. Aucun agent ne pousse, ne
-  fusionne ni n'accepte un risque : nunki n'est pas un agent.
+  d'avance (C-10 ; décideur, 2026-11-29, Q1.31 a, Q1.34 a et Q1.35 a) : la
+  spécification validée, le découpage validé, la livraison jusqu'à la
+  fusion déclarée pour le projet, et une politique de risque déclarée, qui
+  couvre les risques au-dessus de `LOW` et les équivalences (OD-27). Un cas
+  que cette politique ne couvre pas est une intervention. Aucun agent ne
+  pousse, ne fusionne ni n'accepte un risque : nunki n'est pas un agent.
 
 | Id | Objectif | Indicateur | Valeur de départ | Cible | Échéance | Source |
 |---|---|---|---|---|---|---|
-| BO-1 | **Réduire le délai d'une fonctionnalité.** *Révisé le 2026-11-28*, de la part d'attente à la durée d'une mission ; il reprend BO-2, BO-3 et BO-6. *Révisé le 2026-11-29*, de la mission à la fonctionnalité (Q1.7) | 1) Délai d'une fonctionnalité, de sa spécification validée à sa fusion. 2) Nombre d'interventions du décideur par fonctionnalité, hors incident technique. 3) Attente cumulée par fonctionnalité. 4) Débit : fonctionnalités fusionnées par jour, comptées sur les `UC-n` tels que G2 les valide ; un `UC-n` scindé après G2 ne gonfle pas le compte (Q1.27 a). Pour en voir les causes : 5) les heures de travail de l'outil (repris de BO-6) ; 6) la part des missions au-delà de la borne des retours au codeur (repris de BO-3). D'où part le délai si le découpage se valide après la spécification : OD-26 | [seuil à fixer] : à mesurer par fonctionnalité (OD-20). Pour le contexte, par mission : 109 h dont 77 % d'attente sur une mission rejouée (mesure rapportée par SRC-2, à revérifier) ; 42 % d'attente sur sept missions (SRC-1 § 7) ; 10 missions sur 50 au-delà de trois retours au codeur (SRC-1 § 4.5) | Expérimentale : 2 à 3 fonctionnalités par jour, et 0 intervention du décideur hors incident technique, fusion par nunki comprise (OD-26 ; Q1.28 a). Un risque que la politique déclarée ne couvre pas compte pour une intervention (C-10 ; OD-27). Délai d'une fonctionnalité : [seuil à fixer] (OD-26 ; Q1.27 a) | Après la mesure, à confirmer (OD-26) ; aucune échéance imposée (Q1.18) | décideur, 2026-11-22 (« son point faible est le temps d'une mission ») ; décideur, 2026-11-29 (Q1.7) ; SRC-1 § 4.5, § 7 ; SRC-2 « Le sujet » |
+| BO-1 | **Réduire le délai d'une fonctionnalité.** *Révisé le 2026-11-28*, de la part d'attente à la durée d'une mission ; il reprend BO-2, BO-3 et BO-6. *Révisé le 2026-11-29*, de la mission à la fonctionnalité (Q1.7) | 1) Délai d'une fonctionnalité, de sa spécification validée à sa fusion. 2) Nombre d'interventions du décideur par fonctionnalité, hors incident technique. 3) Attente cumulée par fonctionnalité. 4) Débit : fonctionnalités fusionnées par jour, comptées sur les `UC-n` tels que G2 les valide ; un `UC-n` scindé après G2 ne gonfle pas le compte (Q1.27 a). Ce que compte « par jour », et comment se compte une évolution faite par la phase 13 du guide, qui n'a pas de G2 : OD-26. Pour en voir les causes : 5) les heures de travail de l'outil (repris de BO-6) ; 6) la part des missions au-delà de la borne des retours au codeur (repris de BO-3). D'où part le délai si le découpage se valide après la spécification : OD-26 | [seuil à fixer] : à mesurer par fonctionnalité (OD-20). Pour le contexte, par mission : 109 h dont 77 % d'attente sur une mission rejouée (mesure rapportée par SRC-2, à revérifier) ; 42 % d'attente sur sept missions (SRC-1 § 7) ; 10 missions sur 50 au-delà de trois retours au codeur (SRC-1 § 4.5) | Expérimentale : 2 à 3 fonctionnalités par jour, et 0 intervention du décideur hors incident technique, fusion par nunki comprise (OD-26 ; Q1.28 a). Un risque ou une équivalence que la politique déclarée ne couvre pas compte pour une intervention (C-10 ; OD-27 ; Q1.35 a). Délai d'une fonctionnalité : [seuil à fixer] (OD-26 ; Q1.27 a) | [seuil à fixer] : après la mesure (OD-26) ; aucune échéance imposée (Q1.18) | décideur, 2026-11-22 (« son point faible est le temps d'une mission ») ; décideur, 2026-11-29 (Q1.7) ; SRC-1 § 4.5, § 7 ; SRC-2 « Le sujet » |
 | BO-2 | *Abandonné le 2026-11-28*. Fusionné dans BO-1, pour la part d'attente. Il reposait sur la livraison automatique de SRC-2, qui n'est plus qu'une proposition | — | — | — | — | SRC-2 « Le sujet » ; décideur, 2026-11-28 (Q1.6) |
 | BO-3 | *Abandonné le 2026-11-28*. Fusionné dans BO-1, pour l'indicateur des retours au codeur | — | — | — | — | SRC-1 § 4.5 |
 | BO-4 | Que l'autonomie ne coûte aucune perte de contrôle : c'est une garantie de l'existant, à garder | Nombre de pushes, de fusions ou d'acceptations de risque qui ne viennent ni d'une décision humaine, ni d'une règle que l'humain a déclarée d'avance. Aujourd'hui, la seule règle de ce type est la levée par nunki des constats `LOW` et `INFO` ; la phase 2 peut en ajouter (§ 3, « Conséquence de cette cible ») | [seuil à fixer] : non mesurée (OD-20) | 0 : les restrictions « se lisent comme des invariants : si l'un tombe, le système n'est plus sûr » | En permanence (invariant) | SRC-1 § 3, § 3.1, § 4.5 |
 | BO-5 | *Abandonné le 2026-11-28*. Le parallèle est une capacité de l'existant (SRC-1 § 1), gardée par défaut. Le parallèle par plan est une proposition de SRC-2, pour la phase 2 | — | — | — | — | SRC-1 § 1 ; SRC-2 « En bref » 9 |
 | BO-6 | *Abandonné le 2026-11-28*. Fusionné dans BO-1, pour les heures de travail. La consommation reste bornée par l'existant (SRC-1 § 7) | — | — | — | — | SRC-1 § 7 |
-| BO-7 | Que ce que nunki livre en vert tienne, sans « vert creux » : c'est une garantie de l'existant, à garder (*proposition IA* pour la formulation) | Défauts trouvés après la fusion dans le code qu'une mission a livré avec ses portes vertes | [seuil à fixer] : non mesurée (OD-20) | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19) | SRC-1 § 2 (« le vert creux que ce projet refuse » ; « une preuve incapable d'échouer ne prouve rien ») |
-| BO-8 | Que le travail livré soit conforme à la spécification écrite en amont (axes 1 et 4). *Révisé le 2026-11-29*, après la relecture critique : l'indicateur mesure un effet, et non plus la présence de l'évaluation | Écarts à la spécification trouvés après la fusion, par fonctionnalité (`UC-n`) : un comportement absent, faux ou en trop au regard de ses critères (*proposition IA*) | [seuil à fixer] : à mesurer (OD-20). L'évaluation face à la spécification manque à l'existant : « Il manque aussi un principe de base, celui de faire évaluer le travail livré avec les spec écrites en amont » | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19) | décideur, 2026-11-22 ; relecture critique, 2026-11-29 |
+| BO-7 | Que ce que nunki livre en vert tienne, sans « vert creux » : c'est une garantie de l'existant, à garder (formulation de l'orchestrateur, approuvée à G1 : Q1.36 a) | Défauts trouvés après la fusion dans le code qu'une mission a livré avec ses portes vertes | [seuil à fixer] : non mesurée (OD-20) | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19) | SRC-1 § 2 (« le vert creux que ce projet refuse » ; « une preuve incapable d'échouer ne prouve rien ») |
+| BO-8 | Que le travail livré soit conforme à la spécification écrite en amont (axes 1 et 4). *Révisé le 2026-11-29*, après la relecture critique : l'indicateur mesure un effet, et non plus la présence de l'évaluation | Écarts à la spécification trouvés après la fusion, par fonctionnalité (`UC-n`) : un comportement absent, faux ou en trop au regard de ses critères (indicateur de l'orchestrateur, approuvé à G1 : Q1.36 a) | [seuil à fixer] : à mesurer (OD-20). L'évaluation face à la spécification manque à l'existant : « Il manque aussi un principe de base, celui de faire évaluer le travail livré avec les spec écrites en amont » | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19) | décideur, 2026-11-22 ; relecture critique, 2026-11-29 |
 | BO-9 | Des missions découpées en petites tâches, qui produisent moins de code (axe 2). *Révisé le 2026-11-29* : « trop de lignes » vaut pour deux raisons, ce que le décideur relit et la taille de chaque mission (Q1.7) | 1) Lignes que le décideur choisit de relire par fonctionnalité, après la fusion ou par échantillon : relire avant la fusion serait une intervention (Q1.27 a). 2) Taille de chaque mission, en lignes changées (ce qu'est une tâche : OD-24) | [seuil à fixer] : à mesurer sur les missions archivées (OD-20). Le décideur : une mission « génère trop de lignes de code en sortie » | [seuil à fixer] : mesurer d'abord (OD-19) | [seuil à fixer] (OD-19) ; aucune échéance imposée (Q1.18) | décideur, 2026-11-22 ; décideur, 2026-11-29 (Q1.7) |
 | BO-10 | Que la version de la chaîne d'outils d'un environnement d'agent soit celle que le projet épingle, et non celle de nunki (axe 5). *Révisé le 2026-11-29* : il n'est atteint qu'en partie (Q1.24), et sur `dev` seulement | 1) Part des stacks dont les versions requises sont lues dans le dépôt du projet, un lancement étant refusé sans version exacte. 2) Nombre de slots d'un projet bloqués quand une branche change sa version épinglée | 1) Atteint sur `dev` au commit `f97749a` pour les trois stacks : Rust, Python, Next.js (SRC-1 § 4.2 : « Les versions sont celles du dépôt, pas celles du fragment »). Ce n'est pas encore dans une version publiée (`CHANGELOG.md`, « [Unreleased] »). Pas de stack TypeScript sans Next.js. 2) Les autres slots sont bloqués : un slot dont la branche épingle autrement est refusé à son lancement suivant (SRC-1 § 4.2) | 1) Les trois stacks, plus une stack TypeScript sans Next.js. 2) 0 : une branche change sa version épinglée sans bloquer les autres slots du projet (décideur, 2026-11-29, Q1.24 b et c) | [seuil à fixer] (OD-19) ; aucune échéance imposée (Q1.18) | décideur, 2026-11-22 (axe 5) ; décideur, 2026-11-29 (Q1.24) ; SRC-1 § 4.2 ; missions `exact-versions` et `versions-hardening` (journal de SRC-2 § 6) |
-| BO-11 | Qu'aucune mission ne parte sur une spécification invalide : c'est l'effet attendu du contrat de spec (décideur, 2026-11-29, Q1.25). *Révisé le 2026-11-29*, après la relecture critique : l'indicateur mesure un effet | 1) Missions refusées avant leur lancement parce que leur spécification ne passe pas le validateur. 2) Retours au codeur et abandons dont la cause est la spécification, découverte en cours de mission (*proposition IA*) | [seuil à fixer] : à mesurer (OD-20). Le contrat manque à l'existant : « Il faut un cadre déterministe que nunki doit pouvoir valider » | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19). Le contrat lui-même est défini avant la phase 2 (OD-25) | décideur, 2026-11-29 (Q1.25) ; OD-25 ; relecture critique, 2026-11-29 |
+| BO-11 | Qu'aucune mission ne parte sur une spécification invalide : c'est l'effet attendu du contrat de spec (décideur, 2026-11-29, Q1.25). *Révisé le 2026-11-29*, après la relecture critique : l'indicateur mesure un effet | 1) Missions refusées avant leur lancement parce que leur spécification ne passe pas le validateur. 2) Retours au codeur et abandons dont la cause est la spécification, découverte en cours de mission (indicateur de l'orchestrateur, approuvé à G1 : Q1.36 a) | [seuil à fixer] : à mesurer (OD-20). Le contrat manque à l'existant : « Il faut un cadre déterministe que nunki doit pouvoir valider » | [seuil à fixer] (OD-19) | [seuil à fixer] (OD-19). Le contrat lui-même est défini avant la phase 2 (OD-25) | décideur, 2026-11-29 (Q1.25) ; OD-25 ; relecture critique, 2026-11-29 |
 
 ## 4. Périmètre
 
@@ -267,7 +274,8 @@ comme des interventions. Relire le code avant la fusion en est une aussi
     § 4.2, « Les trois premières stacks »). Deux plateformes : macOS, et
     Linux sous WSL (SRC-1 § 4.2 bis).
 
-*B. Les améliorations de la version cible* (décideur, 2026-11-22). Les
+*B. Les améliorations de la version cible* (décideur, 2026-11-22 ; points
+19 et 20 : décideur, 2026-11-29). Les
 propositions de SRC-2 citées sont à revalider une par une en phase 2.
 
 14. **Axe 1** : aider à rédiger, en amont, la spécification d'une
@@ -335,19 +343,25 @@ propositions de SRC-2 citées sont à revalider une par une en phase 2.
       critères `AC-n` en Gherkin exécutables, et un validateur.
     - Il est défini dans le dépôt du guide avant la phase 2, et nunki en est
       le premier consommateur (C-16).
+20. **Livrer jusqu'à la fusion**, sans geste du décideur, sous des règles
+    qu'il pose d'avance (C-10 ; décideur, 2026-11-29, Q1.28 a, Q1.31 a et
+    Q1.34 a ; BO-1).
+    - OD-5, OD-8, OD-15 et OD-17 sont à trancher avant toute fusion par
+      nunki (Q1.28 a).
+    - La manière de livrer reste une proposition de SRC-2 (liste C), à
+      revalider en phase 2.
 
 *C. Propositions de SRC-2 hors des cinq axes, à trancher en phase 2.* Elles
 ne sont ni dedans ni dehors tant que la phase 2 ne les a pas tranchées.
 SRC-2 les relie à la durée d'une mission, par les 77 % d'attente (BO-1).
-La cible expérimentale de BO-1 est gardée, fusion par nunki comprise
-(Q1.28 a) : OD-5, OD-8, OD-15 et OD-17 sont à trancher avant toute fusion
-par nunki. La phase 2 aura aussi à trancher OD-1, OD-3, OD-6 et OD-14 (§ 3,
-*proposition IA*). La manière de fusionner reste la proposition de SRC-2,
-à revalider en phase 2.
+Livrer jusqu'à la fusion est dans le périmètre (point 20) : seule la
+manière de le faire reste ici, comme proposition. La phase 2 aura aussi à
+trancher OD-1, OD-3, OD-6 et OD-14 (§ 3, *proposition IA*).
 
-- Livrer seul jusqu'au niveau que le projet déclare (aucun, push, pull
-  request ou fusion), avec une file de fusion. Les points ouverts sont OD-1
-  à OD-8, OD-14, OD-15 et OD-17 (SRC-2 « En bref » 5 et 6, § 4.3, § 4.5).
+- La manière de livrer : jusqu'au niveau que le projet déclare (aucun,
+  push, pull request ou fusion), avec une file de fusion. Les points ouverts
+  sont OD-1 à OD-8, OD-14, OD-15 et OD-17 (SRC-2 « En bref » 5 et 6, § 4.3,
+  § 4.5).
 - Le parallèle par plan : une mission par lieu de travail, sur des modules
   différents (SRC-2 « En bref » 9).
 - Notifier le décideur à chaque arrêt, par une commande du projet : OD-2
@@ -479,7 +493,7 @@ flowchart LR
     F --> LP
     AU -->|"installent, cadrent leurs missions"| N
     HO -.->|"injection par une dépendance"| RP
-    HO -.->|"code sous revue qui chercherait à fausser son jugement"| AG
+    HO -.->|"code malveillant dans une mission"| DP
 ```
 
 ## 5. Contraintes
@@ -501,12 +515,12 @@ leur part choisie devient C-18 et C-19.
 | C-7 | Un jeton de forge à portée fine ne vaut que pour les dépôts qu'il nomme. *Révisé le 2026-11-29* : le choix d'un jeton par projet, seul credential, passe en C-19 | technique (fournisseur) | SRC-1 § 4.2 `nunki push` | Non (externe) |
 | C-8 | Agnosticité : rien de ce qui fait la méthode ne dépend d'un harnais. Une stack ne change que des fragments déclarés, jamais le cœur | organisation | SRC-1 § 1, § 3.2. Choisie par le décideur | Par le décideur seul |
 | C-9 | Toute restriction tient sans coopération du harnais. Un garde-fou propre à un harnais n'est qu'un confort | organisation | SRC-1 § 3.2 ; SRC-3 § 8. Choisie par le décideur | Par le décideur seul |
-| C-10 | Le décideur reste le point de contrôle, par des règles qu'il pose d'avance : la spécification validée, le découpage validé, la livraison automatique (`delivery: merge`) déclarée pour le projet, et une politique de risque déclarée. Un risque que cette politique ne couvre pas revient au décideur, et compte pour une intervention. Aucun agent ne pousse, ne fusionne, n'accepte un risque ni n'atteint la forge. *Révisée le 2026-11-29* (Q1.31 a) | organisation | SRC-1 § 1, § 3.1 ; décideur, 2026-11-29 (Q1.31 a). Choisie par le décideur | Par le décideur seul |
+| C-10 | Le décideur reste le point de contrôle, par des règles qu'il pose d'avance : la spécification validée, le découpage validé, la livraison jusqu'à la fusion, déclarée pour le projet, et une politique de risque déclarée, qui couvre les risques au-dessus de `LOW` et les équivalences. Un cas que cette politique ne couvre pas revient au décideur, et compte pour une intervention. Aucun agent ne pousse, ne fusionne, n'accepte un risque ni n'atteint la forge. *Révisée le 2026-11-29* (Q1.31 a, Q1.34 a, Q1.35 a) | organisation | SRC-1 § 1, § 3.1 ; décideur, 2026-11-29 (Q1.31 a, Q1.34 a, Q1.35 a). Choisie par le décideur | Par le décideur seul |
 | C-11 | Dans un dépôt orchestré, nunki n'écrit que ce que l'initialisation y dépose quand c'est absent. Il ne supprime aucun fichier qu'il n'a pas créé, et ne tient aucun manifeste de propriété | organisation | SRC-1 § 3.3, § 3.4. Choisie par le décideur | Par le décideur seul |
 | C-12 | Plateformes : macOS, et Linux sous WSL. Windows natif n'est pas une cible | technique | SRC-1 § 4.2 bis. Choisie par le décideur | Par le décideur seul |
 | C-13 | Licence Apache-2.0. Les dépendances viennent du registre public de l'écosystème, sous licence permissive, et aucune n'est tirée d'un dépôt git. En CI, seules les actions de GitHub servent | légal et technique | SRC-3 § 6 et § 7. Choisie par le décideur | Par le décideur seul |
 | C-14 | Langues : les livrables de conception sont en français, et `design/` est publié en français dans le dépôt, par exception ; ses identifiants, ses noms destinés au code et ses critères en Gherkin restent en anglais. Le reste de ce qui atteint la forge est en anglais : le code, la documentation, les commits, les pull requests. `SPEC.md` et les fichiers du HQ sont en français | organisation | SRC-3 § 2 ; décideur, 2026-11-26. L'exception de langue pour `design/` entre au § 2 de SRC-3 dans la pull request de G1 (décideur, 2026-11-29). Choisie par le décideur | Par le décideur seul |
-| C-15 | **Gel strict jusqu'à G12** : aucune mission ne change le comportement que décrit `SPEC.md`, hormis les petites corrections. À G12, une mission migre vers les identifiants de `design/` les citations `SPEC 4.x` du code, puis `SPEC.md` est supprimé ; l'historique git le garde | délai | décideur, 2026-11-28 (Q1.2) ; décideur, 2026-11-29 (le gel strict ; OD-18, tranchée). Choisie par le décideur | Par le décideur seul |
+| C-15 | **Gel strict jusqu'à G12** : aucune mission ne change le comportement que décrit `SPEC.md`, hormis les petites corrections et une correction de sécurité que le décideur approuve (Q1.32 c). À G12, une mission migre vers les identifiants de `design/` les citations `SPEC 4.x` du code, puis `SPEC.md` est supprimé ; l'historique git le garde | délai | décideur, 2026-11-28 (Q1.2) ; décideur, 2026-11-29 (le gel strict ; OD-18, tranchée ; l'exception de sécurité, Q1.32 c). Choisie par le décideur | Par le décideur seul |
 | C-16 | Le format de la spécification, c'est-à-dire le contrat de spec, est défini dans le dépôt du guide de conception, et non dans celui de nunki. nunki en est le premier consommateur, et s'y conforme | technique et organisation | décideur, 2026-11-29 (Q1.25 ; OD-25). Choisie par le décideur | Par le décideur seul |
 | C-17 | Aucun budget au-delà de l'abonnement (C-1), aucune échéance imposée, une équipe d'un humain et de ses agents | budget, délai, organisation | décideur, 2026-11-29 (Q1.18). Choisie par le décideur | Par le décideur seul |
 | C-18 | La forge des projets est GitHub, la seule que l'existant implémente | technique | SRC-1 § 4.2 `nunki push` (« GitHub est le seul implémenté »). Choisie par le décideur | Par le décideur seul ; voir « Plus tard » 2 |
@@ -533,7 +547,7 @@ décrit, est **l'existant**. La dernière version publiée est la 0.2.0
 
 | Élément existant | Nature (système, données, processus manuel, tableur) | Relation au projet (remplacé, intégré, conservé) | Données à reprendre ? |
 |---|---|---|---|
-| nunki tel que construit sur `dev` au commit `f97749a` : le binaire, écrit en Rust (environ 49 000 lignes sous `src/`), et ses tests : unitaires, d'intégration, et tests vivants lancés à la main | système | Conservé et amélioré : c'est la base de la version cible | Le code reste en place. 651 lignes sous `src/` citent une section de `SPEC` (mesuré par grep au commit `f97749a`) : une mission les migre vers les identifiants de `design/` à G12 (OD-18, tranchée) |
+| nunki tel que construit sur `dev` au commit `f97749a` : le binaire, écrit en Rust (environ 49 000 lignes sous `src/`), et ses tests : unitaires, d'intégration, et tests vivants lancés à la main | système | Conservé et amélioré : c'est la base de la version cible | Le code reste en place. 651 lignes sous `src/` citent une section de `SPEC` (mesuré au commit `f97749a` par `git grep -n -E 'SPEC [0-9]' f97749a -- src`, dont on compte les lignes) : une mission les migre vers les identifiants de `design/` à G12 (OD-18, tranchée) |
 | `SPEC.md` (SRC-1) : la description de l'existant | document | Remplacé par `design/`. Il est gelé strictement jusqu'à G12 (C-15), puis supprimé une fois les citations du code migrées ; l'historique git le garde (OD-18, tranchée) | Transposé, phase après phase |
 | L'axe 5, livré en partie sur `dev`, pas encore dans une version publiée : les versions de la chaîne d'outils lues dans le dépôt du projet, pour les trois stacks (missions `exact-versions` et `versions-hardening`, journal de SRC-2 § 6) | système | Conservé et complété : BO-10, révisé | Non |
 | La discussion « livraison autonome » du HQ (SRC-2) | document | Une réserve de propositions pour les axes 1 à 4, à revalider en phase 2, et non une source de vérité | Ses propositions sont reprises une par une |
@@ -541,7 +555,7 @@ décrit, est **l'existant**. La dernière version publiée est la 0.2.0
 | Les fragments de stack livrés (Rust, Python, Next.js), et ceux qu'un projet a retouchés | données (scripts et fichiers plats du projet) | Conservés, selon la règle « les fragments suivent nunki » (SRC-1 § 4.2) | Oui, ils restent au projet |
 | Les fichiers du HQ du décideur : journal, tableau de bord, discussions, petites corrections | processus manuel | Conservés, hors du dépôt (SRC-3 § 2) | Non |
 | Les missions archivées et leurs mesures : 50 missions (SRC-1 § 4.5), 662 runs archivés d'un projet (SRC-1 § 7) | données | Conservées. Elles donnent les valeurs de départ des objectifs | À relire pour mesurer BO-1, BO-4, BO-7 et BO-9 (OD-20) |
-| `AGENTS.md` (SRC-3) et `CLAUDE.md`, qui en est un lien | document | Conservés. La pull request de G1 y ajoute la note de transition au § 1 et l'exception de langue pour `design/` au § 2, au texte validé par le décideur le 2026-11-29 (R-1) | Non |
+| `AGENTS.md` (SRC-3) et `CLAUDE.md`, qui en est un lien | document | Conservés. La pull request de G1 y ajoute la note de transition au § 1, l'exception de langue pour `design/` au § 2 et `design/` au § 9, au texte validé par le décideur le 2026-11-29 (Q1.30 a, Q1.37 a ; R-1) | Non |
 | La CI du dépôt : tests sur macOS et sur Linux, scan des images, publication des versions | système | Conservée | Non |
 | Le guide de conception `ai-driven-software-design` | méthode | Intégré. C'est la méthode de cette conception et celle de l'axe 1 (Q1.21, tranchée). Son dépôt définira le contrat de spec que nunki valide (OD-25, C-16) | Non |
 | La spécification en Gherkin et le plan de recette qu'évoque Robert C. Martin | méthode tierce | Non retenue comme méthode à part : le guide en porte les deux artefacts (Q1.21, tranchée). Non lue pour ce cadrage | Non |
@@ -685,13 +699,13 @@ OD-16 (la phase 13).
 | 2 | SRC-1 § 1 : « un seul geste humain non délégable, la validation du push, et le merge » | SRC-1 § 4.2, « Pourquoi un seul verbe » : « `verify` ne pousse jamais, ne merge jamais, n'accepte aucun risque : ces trois gestes sont à l'humain ». Et SRC-1 § 4.5 : « La levée par `nunki` des seuls `LOW` et `INFO` » | Un écart de rédaction de l'existant. Les gestes de l'humain sont ceux de § 4.2 et § 4.5, et la phrase de § 1 est corrigée dans la transposition. La délégation de la livraison est une proposition de SRC-2, pour la phase 2 (Q1.10, caduque) |
 | 3 | SRC-2 § 2 : « C'est `nunki`, sur l'hôte, qui pousse et fusionne, avec le jeton de l'humain, qui n'est jamais monté. » | SRC-1 § 4.2, `nunki push` : « le jeton du projet, et lui seul […] Les credentials personnels de l'humain ne servent jamais, pas même au `git push` » | L'existant tient : le jeton du projet seul (Q1.11, tranchée) |
 | 4 | SRC-1 § 4.3, tableau des harnais : « `--bare` […] l'adaptateur passe alors les règles par `--append-system-prompt-file` et n'utilise que la clé d'API » | SRC-1 § 4.3, « L'abonnement, et rien d'autre » : « pas de `--bare` […] l'option d'une clé d'API n'existe pas dans `nunki` » | L'abonnement seul ; la phrase du tableau est retirée dans la transposition (Q1.12, tranchée) |
-| 5 | SRC-1 § 2 : « `security: agent` s'impose dès que la mission a des services, une surface exposée […] » | SRC-1 § 2, ligne `rigor` : « Un `prototype` est la forme **code seul** par construction : `mission new`, le démarrage et le recadrage refusent des services ou l'agent sécurité à côté de lui » | Q1.13, pour la phase 2 |
-| 6 | SRC-1 § 4.1, tableau des montages, ligne « interactif (HQ) » : « tout `~/.nunki/<projet>/` » | SRC-1 § 4.1, « le HQ du projet » : « Jamais monté dans un conteneur, hormis le dossier de chaque mission ». Et SRC-1 § 4.2, `nunki push` : « Aucun conteneur ne monte le home du projet ni ce fichier » | Q1.14, pour la phase 9 |
-| 7 | SRC-1 § 4.3, « Les causes du harnais restent à part » : « la fin d'un run du codeur n'est pas encore relue par `nunki` » | SRC-1 § 4.3, « Un run par lot » : « `nunki verify` relit le run du codeur dans cet ordre ». Et SRC-1 § 7 : « le premier run du codeur compris » | Q1.15, pour la phase 2 |
-| 8 | SRC-1 § 4.2, tableau des verbes : « `watch` rend deux états (tourne, fini) plus un troisième que l'humain provoque (gelé) » | SRC-1 § 4.3 : « `watch` a **deux** états, tourne et fini » | Q1.16 |
-| 9 | SRC-1 § 4.3 : « […] seuil d'immobilité, garde-fou de durée : cinq paramètres de `nunki.yaml` » | La même phrase en nomme six, et ne donne que cinq valeurs par défaut, « (45, 15, 3, 3 contrôles, 8 h) ». Le plafond d'attente du harnais vaut « six heures » ailleurs dans § 4.3 | Q1.16 |
-| 10 | SRC-1 § 4.4, porte 8, « Exemple réel » : « la section 7 interdit les dépendances git, ce que `deny.toml` applique » | SRC-1 § 7 ne parle pas des dépendances git. La règle est à SRC-3 § 7 | Q1.16 |
+| 5 | SRC-1 § 2 : « `security: agent` s'impose dès que la mission a des services, une surface exposée […] » | SRC-1 § 2, ligne `rigor` : « Un `prototype` est la forme **code seul** par construction : `mission new`, le démarrage et le recadrage refusent des services ou l'agent sécurité à côté de lui » | Q1.13, renvoyée en OD-28 pour la phase 2 |
+| 6 | SRC-1 § 4.1, tableau des montages, ligne « interactif (HQ) » : « tout `~/.nunki/<projet>/` » | SRC-1 § 4.1, « le HQ du projet » : « Jamais monté dans un conteneur, hormis le dossier de chaque mission ». Et SRC-1 § 4.2, `nunki push` : « Aucun conteneur ne monte le home du projet ni ce fichier » | Q1.14, renvoyée en OD-29 pour la phase 9 |
+| 7 | SRC-1 § 4.3, « Les causes du harnais restent à part » : « la fin d'un run du codeur n'est pas encore relue par `nunki` » | SRC-1 § 4.3, « Un run par lot » : « `nunki verify` relit le run du codeur dans cet ordre ». Et SRC-1 § 7 : « le premier run du codeur compris » | Q1.15 a), par défaut : en phase 2, l'orchestrateur relit `verify` et rapporte ce que fait le code, puis la phrase fausse est corrigée dans la transposition |
+| 8 | SRC-1 § 4.2, tableau des verbes : « `watch` rend deux états (tourne, fini) plus un troisième que l'humain provoque (gelé) » | SRC-1 § 4.3 : « `watch` a **deux** états, tourne et fini » | Q1.16 a), par défaut : `watch` a trois états (tourne, fini, gelé) |
+| 9 | SRC-1 § 4.3 : « […] seuil d'immobilité, garde-fou de durée : cinq paramètres de `nunki.yaml` » | La même phrase en nomme six, et ne donne que cinq valeurs par défaut, « (45, 15, 3, 3 contrôles, 8 h) ». Le plafond d'attente du harnais vaut « six heures » ailleurs dans § 4.3 | Q1.16 a), par défaut : six paramètres, dont le plafond d'attente du harnais à six heures |
+| 10 | SRC-1 § 4.4, porte 8, « Exemple réel » : « la section 7 interdit les dépendances git, ce que `deny.toml` applique » | SRC-1 § 7 ne parle pas des dépendances git. La règle est à SRC-3 § 7 | Q1.16 a), par défaut : la règle cite SRC-3 § 7 |
 | 11 | SRC-2 « Le sujet » : 77 % d'attente de l'humain, sur une mission rejouée | SRC-1 § 7 : 42 % d'attente humaine, sur sept missions | Ce n'est pas une contradiction : ce sont deux échantillons. Depuis Q1.7, BO-1 se mesure par fonctionnalité, et ces deux mesures par mission ne sont plus qu'un contexte (OD-20) |
 | 12 | décideur, 2026-11-22 : le découpage est « un des points les plus importants qui fait qu'une mission est trop longue » | SRC-1 § 7 et SRC-2 « Le sujet » : l'attente de l'humain fait 42 % et 77 % de l'horloge | Ce n'est pas une contradiction : ce sont deux causes de la durée. Leur part respective est à mesurer (H-8, OD-20) |
 | 13 | décideur, 2026-11-29 (Q1.7) : 2 à 3 fonctionnalités par jour « sans intervention du décideur sauf incident technique » | SRC-1 § 3.1.1 : « le merge est humain » ; § 4.5 : l'acceptation d'un risque est humaine au-dessus de `LOW` ; § 4.4 : une équivalence est tranchée par le HQ ou l'humain | L'existant contre la cible. La cible est gardée, fusion par nunki comprise (Q1.28 a) : OD-5, OD-8, OD-15 et OD-17 sont à trancher avant toute fusion par nunki. La phase 2 aura aussi à trancher OD-1, OD-3, OD-6 et OD-14 (§ 3, *proposition IA*). L'existant peut changer à une gate (décideur, 2026-11-28) |
-| 14 | décideur, 2026-11-29 (Q1.28 a) : la fusion par nunki entre dans la cible, sans geste du décideur | SRC-1 § 3.1.1 : « le merge est humain » ; SRC-3 § 8 : « `nunki push` does, on an explicit human argument » ; C-10, dans sa forme d'avant Q1.31 : « L'humain reste le point de contrôle » | Tranchée pour la cible (décideur, 2026-11-29, Q1.31 a) : le décideur contrôle par des règles posées d'avance (C-10), et un risque que sa politique ne couvre pas est une intervention (OD-27). SRC-1 § 3.1.1 et SRC-3 § 8 décrivent l'existant ; SRC-3 § 8 change avec la mission qui livrera la fusion, après G12 |
+| 14 | décideur, 2026-11-29 (Q1.28 a) : la fusion par nunki entre dans la cible, sans geste du décideur | SRC-1 § 3.1.1 : « le merge est humain » ; SRC-3 § 8 : « `nunki push` does, on an explicit human argument » ; C-10, dans sa forme d'avant Q1.31 : « L'humain reste le point de contrôle » | Tranchée pour la cible (décideur, 2026-11-29, Q1.31 a, Q1.34 a et Q1.35 a) : le décideur contrôle par des règles posées d'avance (C-10 ; périmètre 20), et un risque ou une équivalence que sa politique ne couvre pas est une intervention (OD-27). SRC-1 § 3.1.1 et SRC-3 § 8 décrivent l'existant ; SRC-3 § 8 change avec la mission qui livrera la fusion, après G12 |

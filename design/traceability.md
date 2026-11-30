@@ -42,7 +42,7 @@ Depuis le 2026-11-28 (Q1.6), SRC-1 est **l'existant**, gardé par défaut.
 Une ligne de SRC-2 ne donne que des **propositions**, à revalider en phase 2.
 Les numéros de périmètre renvoient à `01-scoping.md` § 4. Les points 1 à 13
 « dans le périmètre » sont l'existant, les points 14 à 18 sont les axes, le
-point 19 est le contrat de spec, et « hors axes » désigne les propositions
+point 19 est le contrat de spec, le point 20 la livraison jusqu'à la fusion (Q1.34 a), et « hors axes » désigne les propositions
 de SRC-2 qui ne relèvent d'aucun axe. Les exclusions gardent les numéros
 du premier brouillon ; 9, 10 et 15 sont abandonnées. SRC-3 est l'`AGENTS.md` du dépôt,
 déclaré le 2026-11-29 (Q1.17).
@@ -54,8 +54,9 @@ déclaré le 2026-11-29 (Q1.17).
 | décideur, 2026-11-26 (la transposition avant la livraison automatique ; les livrables en français ; le profil Produit) | profil (`01-scoping.md` § 8) ; C-14 ; R-3 | 1 | |
 | décideur, 2026-11-28, Q1.1 à Q1.5 (réglages de la transposition) | C-15 (Q1.2, le gel) ; R-1 ; R-2 (Q1.5) ; SRC-2 déclarée ; OD-1 à OD-16 (Q1.4) | 1 | Le détail de chaque réponse est au journal de `STATE.md` |
 | relecture critique, 2026-11-29 (points B1, B3, M2 à M12, m1 à m8) | vision (texte de l'orchestrateur, approuvé : Q1.26 a) ; BO-8, BO-10 et BO-11 révisés ; C-6 et C-7 scindées en C-18 et C-19 ; contexte d'usage de SH-4 ; diagramme de contexte (moteur de conteneurs, fusion sur la forge, découpage) ; hors périmètre 4, 9, 10 et 15 ; R-15 ; H-9 | 1 | Corrections du cadrage ; Q1.26 à Q1.30 posées par l'orchestrateur |
-| décideur, 2026-11-29, Q1.26, Q1.27, Q1.28 et Q1.30 | vision approuvée (Q1.26 a) ; BO-1 (débit compté sur les `UC-n` de G2, cible du délai liée à OD-26), BO-9 (ce que le décideur choisit de relire), SH-1, glossaire (« Intervention ») (Q1.27 a) ; `01-scoping.md` § 3, § 4 C, § 10 n° 13 et 14, diagramme de contexte (Q1.28 a) ; note de SRC-3 § 1 (Q1.30 a) | 1 | Q1.29 en discussion. Q1.31 posée, sur C-10 |
-| décideur, 2026-11-29, Q1.29, Q1.31 et Q1.32 | C-10 réécrite, contradiction n° 14 tranchée pour la cible, OD-27, BO-1, glossaire (« Politique de risque », « Intervention ») (Q1.31 a) ; R-4, OD-15, OD-17, SH-10, diagramme de contexte, liste des risques, ligne « SRC-2 « État » » formulés en exigences (Q1.29 a) ; R-4, OD-17 et prochaine action de `STATE.md` (Q1.32 c) | 1 | G1 n'a plus de question bloquante |
+| décideur, 2026-11-29, Q1.26, Q1.27, Q1.28 et Q1.30 | vision approuvée (Q1.26 a) ; BO-1 (débit compté sur les `UC-n` de G2, cible du délai liée à OD-26), BO-9 (ce que le décideur choisit de relire), SH-1, glossaire (« Intervention ») (Q1.27 a) ; `01-scoping.md` § 3, § 4 C, § 10 n° 13 et 14, diagramme de contexte (Q1.28 a) ; note de SRC-3 § 1 (Q1.30 a) | 1 | Q1.29 et Q1.31 ont été tranchées ensuite (ligne suivante) |
+| décideur, 2026-11-29, Q1.29, Q1.31 et Q1.32 | C-10 réécrite, contradiction n° 14 tranchée pour la cible, OD-27, BO-1, glossaire (« Politique de risque », « Intervention ») (Q1.31 a) ; R-4, OD-17, SH-10, diagramme de contexte, liste des risques, ligne « SRC-2 « État » » formulés en exigences (Q1.29 a) ; R-4, OD-17 et prochaine action de `STATE.md` (Q1.32 c) | 1 | G1 n'a plus de question bloquante |
+| relecture de la pull request de G1, 2026-11-29 ; décideur, 2026-11-29, Q1.33 à Q1.37 | formulation resserrée (Q1.33 a) ; vision amendée, C-10, périmètre 20, § 10 n° 14 (Q1.34 a) ; OD-27, C-10, BO-1, § 3, glossaire (« Politique de risque », « Intervention ») (Q1.35 a) ; BO-7, BO-8, BO-11, registre des risques (Q1.36 a) ; SRC-3 § 1 et § 9 (Q1.37 a) ; R-4 (probabilité) ; OD-20, OD-26 ; OD-28, OD-29 ; C-15 ; R-10 ; glossaire (« Agent », « Humain ») ; SH-2, SH-3 | 1 | Q1.13 et Q1.14 renvoyées en OD-28 et OD-29 ; Q1.15 et Q1.16 tranchées par défaut (a) |
 | `CHANGELOG.md`, section « [Unreleased] » (lue le 2026-11-29 ; non déclarée comme source) | existant ; BO-10 (valeur de départ) | 1 | Les versions exactes, le jeton du projet et `max_work_hours` ne sont pas encore dans une version publiée |
 | décideur, 2026-11-29, Q1.7 (la fonctionnalité, la cible expérimentale) | BO-1 et BO-9 révisés ; OD-26 ; contexte d'usage de SH-1 ; `01-scoping.md` § 3 (conséquence : avant toute fusion par nunki, OD-5, OD-8, OD-15, OD-17, décidé par Q1.28 a ; en phase 2, OD-1, OD-3, OD-6, OD-14, *proposition IA* de l'orchestrateur, 2026-11-29) et § 10, n° 13 ; glossaire (« Fonctionnalité », « Intervention », « Incident technique ») | 1 | 2 à 3 fonctionnalités par jour, sans intervention hors incident technique : à confirmer après mesure |
 | décideur, 2026-11-29, Q1.8 et Q1.9 | SH-4, SH-5, SH-11 ; contexte d'usage (SH-11) ; H-5 infirmée ; vision ; § 5 (obligations légales) | 1 | Des développeurs extérieurs installent les versions publiées. Aucune obligation légale de plus |
@@ -68,7 +69,7 @@ déclaré le 2026-11-29 (Q1.17).
 | SRC-1, en-tête (« Statut », « Périmètre ») | vision (« Ce que nunki n'est pas ») ; hors périmètre 1 | 1 | |
 | SRC-1 § 1 | vision ; C-8, C-10 ; périmètre 3 ; hors périmètre 1 et 2 ; plus tard 4 ; BO-5 (abandonné) | 1 | « un seul geste […] la validation du push, et le merge » : contradiction n° 2, un écart de rédaction de l'existant (Q1.10, caduque) |
 | SRC-1 § 2, tableau des rôles | SH-1, SH-2, SH-3 ; contexte d'usage ; périmètre 2 et 3 | 1 | |
-| SRC-1 § 2, « Qui appelle qui » et l'en-tête de `MISSION.md` | périmètre 2 | 1 | `security: agent` contre la ligne `rigor` : contradiction n° 5 (Q1.13, phase 2) |
+| SRC-1 § 2, « Qui appelle qui » et l'en-tête de `MISSION.md` | périmètre 2 | 1 | `security: agent` contre la ligne `rigor` : contradiction n° 5 (Q1.13, renvoyée en OD-28, phase 2) |
 | SRC-1 § 2, fuzz, invariants, mutants | C-5 ; SH-8 ; BO-7 ; Q1.22 (le principe d'indépendance des rôles) | 1 | |
 | SRC-1 § 2, pipeline (« commit stage ») et règle « Le rapport d'un agent n'est jamais la vérité » | SH-3 ; R-13 | 1 | |
 | SRC-1 § 2, « Le quatrième rôle reste une option » | plus tard 5 ; OD-21 | 1 | « régulièrement » et « reste haut » : [seuil à fixer] |
@@ -77,19 +78,19 @@ déclaré le 2026-11-29 (Q1.17).
 | SRC-1 § 3.2 | C-6, C-9 ; SH-7 ; R-10 ; pistes de solution | 1 | Le mécanisme est gardé pour la phase 6 |
 | SRC-1 § 3.3 | C-11 ; périmètre 1 ; hors périmètre 13 (numéro d’origine) | 1 | |
 | SRC-1 § 3.4 | C-11 ; SH-11 ; hors périmètre 14 | 1 | |
-| SRC-1 § 4.1 | SH-10 ; périmètre 2 ; Q1.22 (« Aucun agent ne tourne jamais en interactif ») ; pistes de solution ; glossaire | 1 | Tableau des montages contre « le HQ du projet », le HQ (Headquarters) étant le poste de commandement : contradiction n° 6 (Q1.14, phase 9) |
+| SRC-1 § 4.1 | SH-10 ; périmètre 2 ; Q1.22 (« Aucun agent ne tourne jamais en interactif ») ; pistes de solution ; glossaire | 1 | Tableau des montages contre « le HQ du projet », le HQ (Headquarters) étant le poste de commandement : contradiction n° 6 (Q1.14, renvoyée en OD-29, phase 9) |
 | SRC-1 § 4.1 bis | pistes de solution | 1 | Pour la phase 6 |
-| SRC-1 § 4.2, tableau des verbes et `nunki init` | périmètre 1, 7 et 10 ; pistes de solution ; glossaire | 1 | `watch` à deux ou trois états : contradiction n° 8 (Q1.16) |
-| SRC-1 § 4.2, `nunki push` | C-6, C-7, C-18, C-19 ; périmètre 7 ; plus tard 2 ; glossaire (« Jeton du projet ») | 1 | Contradiction n° 3, l'existant contre une proposition (Q1.11, tranchée). Contradiction n° 6 (Q1.14) |
+| SRC-1 § 4.2, tableau des verbes et `nunki init` | périmètre 1, 7 et 10 ; pistes de solution ; glossaire | 1 | `watch` à deux ou trois états : contradiction n° 8. Q1.16 a) : la transposition lui donne trois états (tourne, fini, gelé), comme `Paused` dans le code |
+| SRC-1 § 4.2, `nunki push` | C-6, C-7, C-18, C-19 ; périmètre 7 ; plus tard 2 ; glossaire (« Jeton du projet ») | 1 | Contradiction n° 3, l'existant contre une proposition (Q1.11, tranchée). Contradiction n° 6 (Q1.14, OD-29) |
 | SRC-1 § 4.2, « Les slots sont construits par nunki » et « Le moteur de conteneurs est derrière une frontière » | vision (« Contrairement à ») ; plus tard 3 et 7 ; contexte d'usage | 1 | |
 | SRC-1 § 4.2, « L'état de `nunki` est persisté » | périmètre 8 | 1 | |
 | SRC-1 § 4.2, « Les versions sont celles du dépôt, pas celles du fragment » | BO-10 (révisé, atteint en partie) ; périmètre 18 ; existant | 1 | L'axe 5 est livré pour les trois stacks. Entrent dans la version cible (Q1.24) : TypeScript sans Next.js, et un slot qui n'est plus bloqué par la version d'un autre. Les outils de nunki épinglés par le fragment restent « une décision à part » |
 | SRC-1 § 4.2, fragments de stack et stacks | périmètre 13 ; existant ; glossaire | 1 | |
 | SRC-1 § 4.2 bis | C-12 ; périmètre 13 ; hors périmètre 6 ; contexte d'usage | 1 | |
-| SRC-1 § 4.3, adaptateurs et mode sans interface | C-3, C-4 ; R-6, R-8 ; plus tard 1 ; SH-6 ; glossaire | 1 | Contradictions n° 7 et n° 9 (Q1.15, Q1.16). C-4 n'est pas revérifié |
+| SRC-1 § 4.3, adaptateurs et mode sans interface | C-3, C-4 ; R-6, R-8 ; plus tard 1 ; SH-6 ; glossaire | 1 | Contradictions n° 7 et n° 9. Q1.15 a) : le code tranche, en phase 2. Q1.16 a) : six paramètres, dont le plafond d'attente du harnais à six heures. C-4 n'est pas revérifié |
 | SRC-1 § 4.3, « L'abonnement, et rien d'autre » | C-1, C-2 ; hors périmètre 5 ; plus tard 8 | 1 | Contradiction n° 4 (Q1.12, tranchée : l'abonnement seul) |
 | SRC-1 § 4.3, « `nunki` sait à qui il rend la main » et « Plusieurs comptes » | SH-4 ; H-5 (infirmée) ; périmètre 9 | 1 | |
-| SRC-1 § 4.4, portes 1 à 8 | périmètre 5, 11 et 12 ; R-9, R-11 ; H-7 ; hors périmètre 4, 8, 11 et 12 ; plus tard 9 et 10 ; pistes de solution ; glossaire | 1 | Renvoi de la porte 8 à « la section 7 » : contradiction n° 10 (Q1.16) |
+| SRC-1 § 4.4, portes 1 à 8 | périmètre 5, 11 et 12 ; R-9, R-11 ; H-7 ; hors périmètre 4, 8, 11 et 12 ; plus tard 9 et 10 ; pistes de solution ; glossaire | 1 | Renvoi de la porte 8 à « la section 7 » : contradiction n° 10. Q1.16 a) : la transposition cite SRC-3 § 7 |
 | SRC-1 § 4.5 | périmètre 6 et 7 ; H-7 ; BO-1 (indicateur des retours au codeur, repris de BO-3, abandonné) ; BO-4 ; SH-9 ; R-10 ; glossaire | 1 | La borne des volets est déjà OD-10 |
 | SRC-1 § 5 | vision (« Contrairement à ») ; existant ; plus tard 6 | 1 | |
 | SRC-1 § 6 | hors périmètre 7 | 1 | |
@@ -105,5 +106,5 @@ déclaré le 2026-11-29 (Q1.17).
 | SRC-2 § 2 | — | 1 | « avec le jeton de l'humain » : contradiction n° 3, l'existant tient (Q1.11, tranchée) |
 | SRC-2 § 5 | H-2, H-3, H-4 | 1 | À prouver par exécution si les propositions sont retenues |
 | SRC-2 § 6 | BO-10 (missions `exact-versions` et `versions-hardening`, déjà faites) ; proposition pour l'axe 2 (§ 6, point 7) | 1 | Le journal des missions faites est un fait. L'ordre des missions proposées est une proposition pour la phase 12 |
-| SRC-2 « État » | R-4 ; SH-10 | 1 | Seule l'exigence est reprise : l'intégrité du verdict est OD-17, et OD-15 se tranche avec elle. Le détail reste au HQ privé (Q1.29 a) |
+| SRC-2 « État » | R-4 ; SH-10 | 1 | Seule l'exigence est reprise : l'intégrité du verdict est OD-17. Le détail reste au HQ privé (Q1.29 a, Q1.33 a) |
 | SRC-3 § 2, § 6, § 7 et § 8 (`AGENTS.md` du dépôt, commit `f97749a`) | C-9, C-13, C-14 ; existant (fichiers du HQ, `AGENTS.md`) ; pistes de solution (frontières) | 1 | Déclarée le 2026-11-29 (Q1.17). Le refus d'être un générateur de projets (§ 1) recoupe SRC-1 en-tête |
