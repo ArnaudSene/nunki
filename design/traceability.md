@@ -27,7 +27,7 @@
 | Menace (T) | Mesure | ADR / BR / QS | Vérification | Statut |
 |---|---|---|---|---|
 
-## 5. Orphelins détectés
+## 5. Décisions sur les orphelins
 
 | Date | Élément | Lien manquant | Action |
 |---|---|---|---|
@@ -108,3 +108,29 @@ déclaré le 2026-11-29 (Q1.17).
 | SRC-2 § 6 | BO-10 (missions `exact-versions` et `versions-hardening`, déjà faites) ; proposition pour l'axe 2 (§ 6, point 7) | 1 | Le journal des missions faites est un fait. L'ordre des missions proposées est une proposition pour la phase 12 |
 | SRC-2 « État » | R-4 ; SH-10 | 1 | Seule l'exigence est reprise : l'intégrité du verdict est OD-17. Le détail reste au HQ privé (Q1.29 a, Q1.33 a) |
 | SRC-3 § 2, § 6, § 7 et § 8 (`AGENTS.md` du dépôt, commit `f97749a`) | C-9, C-13, C-14 ; existant (fichiers du HQ, `AGENTS.md`) ; pistes de solution (frontières) | 1 | Déclarée le 2026-11-29 (Q1.17). Le refus d'être un générateur de projets (§ 1) recoupe SRC-1 en-tête |
+
+<!-- spec-contract:matrix:begin 1.0 -->
+
+*Généré par `scripts/check_design.py --write-matrix` à partir des liens écrits dans les éléments. Ne pas modifier à la main.*
+
+### Cas d'utilisation
+
+| Cas d'utilisation (UC) | Statut | Priorité | Objectifs (BO) | Règles (BR) | Critères (AC) | Interaction (IR) |
+|---|---|---|---|---|---|---|
+
+### Règles métier et exigences d'interaction
+
+| Élément | Statut | Priorité | Cas d'utilisation (UC) | Exemples | Critères (AC) |
+|---|---|---|---|---|---|
+
+### Scénarios qualité
+
+| Scénario (QS) | Statut | Priorité | Origine | Décisions (ADR) |
+|---|---|---|---|---|
+
+### Orphelins
+
+| Élément | Lien manquant |
+|---|---|
+
+<!-- spec-contract:matrix:end -->
