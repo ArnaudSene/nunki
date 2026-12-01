@@ -1,0 +1,21 @@
+# Design session configuration for nunki, read by the design guide
+# ai-driven-software-design (AGENTS.md § 0). The guide sits next to this
+# repository; the deliverables are written in design/.
+#
+# Paths are relative to this repository, so the file is committed. A source
+# outside the repository is declared in design/STATE.md only (principles
+# § 16.1.6): SRC-2 lives in the project's home, not here.
+
+output_dir: design
+
+# The owner's decision of 2026-11-26: the deliverables are in French. Names
+# in the code, identifiers and acceptance criteria (Gherkin) stay in English.
+language: fr
+
+sources:
+  - id: SRC-1
+    title: SPEC.md, nunki's specification, read at commit f97749a
+    path: SPEC.md
+  - id: SRC-3
+    title: AGENTS.md, the repository's rules, read at commit f97749a
+    path: AGENTS.md

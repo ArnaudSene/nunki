@@ -16,11 +16,21 @@ generate application code. If a change starts to look like project generation,
 it is out of scope — say so rather than build it.
 
 `SPEC.md` at the repository root is the authority on what the system does and
-why. It is the one file written in French, by choice. Read the section your
-change touches before changing anything, and cite the section number in doc
-comments (`SPEC 4.1 bis`, `SPEC 4.5`). If the code and
-the spec disagree, one of the two is wrong and the discrepancy is the finding
-— do not silently pick a side.
+why. It is written in French, by choice, as is `design/`. Read the section
+your change touches before changing anything, and cite the section number in
+doc comments (`SPEC 4.1 bis`, `SPEC 4.5`). If the code and the spec disagree,
+one of the two is wrong and the discrepancy is the finding — do not silently
+pick a side.
+
+**`SPEC.md` is being replaced by `design/`.** Until `design/STATE.md`
+records gate G12, `design/` is the specification being written, not yet a
+reference for a change. Until the code cites `design/`'s identifiers, a
+migration that follows gate G12, `SPEC.md` stays the reference for the
+code. Until G12, no change alters the behaviour `SPEC.md` describes,
+except small fixes and a security fix the owner has approved. `design/`
+changes only in a design session the owner leads. After G12, once the code
+cites `design/`'s identifiers instead of `SPEC.md`'s sections, `design/` is
+the only specification and `SPEC.md` is removed.
 
 ## 2. Language
 
@@ -28,10 +38,13 @@ Everything that lands in this repository or on the forge is **English**:
 source, comments, doc comments, documentation, commit messages, pull request
 titles and descriptions, issue text, review comments.
 
-The exceptions, both deliberate: `SPEC.md`, and the HQ files that live outside
-this repository, under `hq/` in this project's own home — the one
-`nunki sessions` names (journal, dashboard, discussions)
-— those belong to the project's owner and stay in French.
+The exceptions, all deliberate: `SPEC.md`; `design/`, the specification in
+the design guide's format (`language: fr` in `design.config.yaml`), whose
+identifiers, names meant for code and acceptance criteria (Gherkin) stay in
+English; and the HQ files that live outside this repository, under `hq/` in
+this project's own home — the one `nunki sessions` names (journal,
+dashboard, discussions) — those belong to the project's owner and stay in
+French.
 
 ## 3. Git
 
@@ -238,8 +251,8 @@ are allowed to implement:
 - If part of the work is blocked, finish everything else and say plainly what
   is left and why.
 - When a decision genuinely belongs to the owner — an architecture fork, a
-  naming convention, anything that changes `SPEC.md` — put the options and a
-  recommendation in front of the owner and wait. Everything else, decide and
-  move.
+  naming convention, anything that changes `SPEC.md` or `design/` — put the
+  options and a recommendation in front of the owner and wait. Everything
+  else, decide and move.
 - Uncertainty is stated once, plainly, and then the work continues under a
   named assumption.
