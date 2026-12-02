@@ -890,6 +890,63 @@ impl SlotGit {
         Ok(())
     }
 
+    /// Leave the slot's git directory nothing that a git run in the slot
+    /// executes or reads as configuration. The agent's own git, in its
+    /// container, runs the hooks it finds there and reads its `config`: a
+    /// `pre-commit` hook, a `core.hooksPath`, an alias, a filter driver, an
+    /// `include.path`. A run of one role could otherwise leave them for the
+    /// next role's git, outside any diff.
+    ///
+    /// - `hooks/` and `info/` are emptied. `info/` holds `exclude`,
+    ///   `attributes`, `grafts` and `sparse-checkout`, each read by git in
+    ///   the slot. A link in place of either directory is replaced with an
+    ///   empty directory.
+    /// - `config` is rewritten from a closed list ([`disarmed_config`]),
+    ///   read with `git config --file`, which follows no `include`.
+    /// - `config.worktree` is removed.
+    ///
+    /// The objects and the refs are untouched: what they say is the commit
+    /// handed on, which the mirror reads with replacement refs ignored.
+    pub fn disarm(&self) -> Result<(), GitError> {
+        for dir in ["hooks", "info"] {
+            empty_dir(&self.gitdir.join(dir))?;
+        }
+        let worktree = self.gitdir.join("config.worktree");
+        match std::fs::symlink_metadata(&worktree) {
+            Ok(_) => std::fs::remove_file(&worktree).map_err(|e| GitError::Io(worktree, e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(GitError::Io(worktree, e)),
+        }
+        let config = self.gitdir.join("config");
+        let listed = match std::fs::symlink_metadata(&config) {
+            Ok(m) if m.is_file() => {
+                let args = ["config", "--file"];
+                let mut git = host_git();
+                git.args(args)
+                    .arg(&config)
+                    .args(["--no-includes", "--null", "--list"]);
+                let raw = raw_output(git, &args, &self.at())?;
+                parse_config_list(&raw)
+            }
+            // A link, a directory, or nothing: read as no configuration.
+            _ => Vec::new(),
+        };
+        let kept = disarmed_config(&listed);
+        let staging = tempfile::tempdir().map_err(|e| GitError::Io(PathBuf::from("."), e))?;
+        let file = staging.path().join("config");
+        std::fs::write(&file, b"").map_err(|e| GitError::Io(file.clone(), e))?;
+        for (key, value) in &kept {
+            let args = ["config", "--file"];
+            let mut git = host_git();
+            git.args(args)
+                .arg(&file)
+                .args([key.as_str(), value.as_str()]);
+            finish(git, &args, &self.at(), None)?;
+        }
+        let bytes = std::fs::read(&file).map_err(|e| GitError::Io(file.clone(), e))?;
+        self.write_into_slot("config", &bytes)
+    }
+
     /// Put the slot on its existing branch `branch`, carrying uncommitted
     /// changes the way `git checkout` does and refusing where it would.
     pub fn checkout(&self, branch: &str) -> Result<(), GitError> {
@@ -1714,6 +1771,92 @@ fn is_id(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The configuration a disarmed slot keeps ([`SlotGit::disarm`]), from what
+/// its `config` listed: a closed list, and only values known to be inert.
+/// Everything else is dropped — hooks paths, aliases, filter and diff
+/// drivers, includes, editors, pagers, credential helpers, `fsmonitor`,
+/// `sshCommand`, and every key nobody listed here.
+///
+/// - `core.repositoryformatversion` and `extensions.objectformat`, kept when
+///   they hold a value git defines, so that a sha256 clone still reads;
+/// - `core.bare`, `core.filemode` and `core.logallrefupdates`, set as a
+///   clone sets them, whatever the slot says;
+/// - `remote.origin.url`, kept only as an absolute path — the human's
+///   repository, which no container holds — with the default refspec.
+pub fn disarmed_config(listed: &[(String, String)]) -> Vec<(String, String)> {
+    let said = |key: &str| {
+        listed
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    };
+    let mut kept = Vec::new();
+    let version = said("core.repositoryformatversion")
+        .filter(|v| matches!(*v, "0" | "1"))
+        .unwrap_or("0");
+    kept.push((
+        "core.repositoryformatversion".to_string(),
+        version.to_string(),
+    ));
+    kept.push(("core.filemode".to_string(), "true".to_string()));
+    kept.push(("core.bare".to_string(), "false".to_string()));
+    kept.push(("core.logallrefupdates".to_string(), "true".to_string()));
+    if let Some(format @ ("sha1" | "sha256")) = said("extensions.objectformat") {
+        kept.push(("extensions.objectformat".to_string(), format.to_string()));
+    }
+    if let Some(url) = said("remote.origin.url").filter(|u| u.starts_with('/')) {
+        kept.push(("remote.origin.url".to_string(), url.to_string()));
+        kept.push((
+            "remote.origin.fetch".to_string(),
+            "+refs/heads/*:refs/remotes/origin/*".to_string(),
+        ));
+    }
+    kept
+}
+
+/// What `git config --null --list` printed: `key\nvalue` entries, each
+/// ended by NUL. A key with no value has no newline.
+fn parse_config_list(raw: &[u8]) -> Vec<(String, String)> {
+    raw.split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let text = String::from_utf8_lossy(entry);
+            match text.split_once('\n') {
+                Some((key, value)) => (key.to_string(), value.to_string()),
+                None => (text.into_owned(), String::new()),
+            }
+        })
+        .collect()
+}
+
+/// Leave `dir` an empty directory: every entry removed, and a link or a file
+/// in its place replaced with a directory. Never follows a link.
+fn empty_dir(dir: &Path) -> Result<(), GitError> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {
+            for entry in std::fs::read_dir(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))? {
+                let path = entry
+                    .map_err(|e| GitError::Io(dir.to_path_buf(), e))?
+                    .path();
+                let meta =
+                    std::fs::symlink_metadata(&path).map_err(|e| GitError::Io(path.clone(), e))?;
+                if meta.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                }
+                .map_err(|e| GitError::Io(path.clone(), e))?;
+            }
+            return Ok(());
+        }
+        Ok(_) => std::fs::remove_file(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(GitError::Io(dir.to_path_buf(), e)),
+    }
+    std::fs::create_dir(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))
 }
 
 #[cfg(test)]

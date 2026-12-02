@@ -76,8 +76,9 @@ pub const NUNKI_AT: &str = "/nunki";
 /// It keeps the tree's files from being loaded as the harness's
 /// configuration. It does not keep code from the tree, run in the same
 /// container, from writing to the role's own harness state during the run:
-/// that state is per mission and role ([`harness_volume`]), so such a write
-/// dies with the role's runs of that mission.
+/// that state is per mission framing and role ([`harness_volume`]), and the
+/// tree is handed on at its commit ([`hand_tree`]), so such a write reaches
+/// no other role and no other mission.
 pub const START_AT: &str = "/nunki/start";
 
 /// Where the advisory database gate 8 reads is mounted, read-only.
@@ -780,6 +781,73 @@ pub fn switch_and_empty(
     Ok(())
 }
 
+/// Who a slot's tree is handed to: one role of one framing of one mission
+/// ([`hand_tree`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub mission: String,
+    /// The value unique to the mission's framing
+    /// ([`MissionState::framing`]).
+    pub framing: String,
+    pub role: Role,
+}
+
+impl Holder {
+    fn line(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n",
+            self.mission,
+            self.framing,
+            role::slug(self.role)
+        )
+    }
+}
+
+/// Hand the slot's tree to `to`. If it was last handed to anyone else,
+/// bring it to exactly the commit it holds first ([`git::SlotGit::reset_hard`])
+/// and disarm its git directory ([`git::SlotGit::disarm`]). Returns whether
+/// it did.
+///
+/// Nothing a run leaves in the slot's tree, outside the commit it hands on,
+/// may reach a run of another role or of another mission. That covers:
+/// - untracked files;
+/// - ignored files, and files that ignore themselves (a `.cargo/` holding its
+///   own `.gitignore`);
+/// - `target/` and every other build output, whatever its dates;
+/// - the hooks and configuration of the tree's git directory, which the next
+///   role's git would run.
+///
+/// None of it shows in a diff, so the gates cannot be what stops it. It
+/// applies at a mission's start, since the slot was last handed to another
+/// mission or to nobody, and whenever the role changes. It does not apply
+/// between two runs of the same role of the same framing: a run relaunched
+/// after a pause or a cut keeps its uncommitted work.
+///
+/// The record of who holds the tree is the HQ's ([`handed_path`]), which no
+/// container mounts. It is written only once the tree is handed: a
+/// handover that failed is played again at the next launch. A missing or
+/// unreadable record is read as someone else.
+pub fn hand_tree(project: &Project, slot: &Slot, to: &Holder) -> Result<bool, RunError> {
+    let record = handed_path(project, &slot.name);
+    let said = to.line();
+    if std::fs::read_to_string(&record).is_ok_and(|r| r == said) {
+        return Ok(false);
+    }
+    let repo = git::SlotGit::open(&slot.tree)?;
+    repo.reset_hard()?;
+    repo.disarm()?;
+    if let Some(dir) = record.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| RunError::Io(dir.to_path_buf(), e))?;
+    }
+    std::fs::write(&record, said).map_err(|e| RunError::Io(record.clone(), e))?;
+    Ok(true)
+}
+
+/// Where the HQ records who a slot's tree was last handed to ([`hand_tree`]).
+pub fn handed_path(project: &Project, slot: &str) -> PathBuf {
+    project.hq_root.join("handed").join(slot)
+}
+
 /// The image a launch must find serving the slot's tree: the stack it is
 /// built for, the engine binary that reads its label, and its name.
 pub struct Serving<'a> {
@@ -789,7 +857,11 @@ pub struct Serving<'a> {
 }
 
 /// Step 2 of [`launch`], and what must wait for it: [`switch_and_empty`],
-/// then [`image_serves`] on the slot's tree, which reads its version sources.
+/// then the tree handed to `handed_to` ([`hand_tree`]), then [`image_serves`] on
+/// the slot's tree, which reads its version sources. The handover is here
+/// because it must wait for the same thing: a process left in the previous
+/// role's container could plant again what it removes. `None` hands nothing,
+/// for a caller whose slot is no clone; [`launch`] always passes its run.
 ///
 /// In that order and no other (SPEC 4.2). Until the switch has removed the
 /// previous role's agent container, it mounts the tree read-write, and a
@@ -810,6 +882,7 @@ pub fn switch_then_serve(
     paths: &Paths,
     continues: bool,
     serving: &Serving,
+    handed_to: Option<&Holder>,
 ) -> Result<(), RunError> {
     let file = profile_path(project, &slot.name);
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
@@ -822,6 +895,11 @@ pub fn switch_then_serve(
         paths,
         continues,
     )?;
+    // The tree, handed on: no container that can write it is up any more,
+    // and nothing has read it yet ([`hand_tree`]).
+    if let Some(to) = handed_to {
+        hand_tree(project, slot, to)?;
+    }
     image_serves(
         project,
         &slot.tree,
@@ -845,6 +923,9 @@ pub fn switch_then_serve(
 ///    fixtures laid (rule 1) — and only then read what the slot's tree pins
 ///    against the image ([`switch_then_serve`]): until the previous agent
 ///    container is gone, a process in it can write that tree;
+///    between the two, the tree is handed to this role ([`hand_tree`]): brought
+///    to exactly its commit, its git directory disarmed, unless this role of
+///    this framing held it last;
 /// 3. start the application, in the new profile, **before** the agent (rule
 ///    2);
 /// 4. launch the agent.
@@ -956,6 +1037,11 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
             engine_bin,
             image: &images.agent,
         },
+        Some(&Holder {
+            mission: mission_of(paths),
+            framing: l.framing.to_string(),
+            role,
+        }),
     )?;
 
     std::fs::write(&file, crate::compose::generate(&plan, engine.dialect())?)

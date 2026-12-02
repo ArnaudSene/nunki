@@ -53,10 +53,13 @@ pub struct Workspace {
     /// What this holds, and no more: the tree's files are never loaded as
     /// the harness's configuration. Code from the tree that runs in the same
     /// container — a build script, a test, the launch script — can still
-    /// write to this role's own harness state while the run lasts. That
-    /// state is the role's and the mission's alone, so the write reaches no
-    /// other role and no other mission ([`crate::run::harness_volume`]);
-    /// only separating the harness from the code it runs would close it.
+    /// write to this role's own harness state while the run lasts; only
+    /// separating the harness from the code it runs would close that. What
+    /// such code writes reaches no other role and no other mission through
+    /// two doors nunki keeps: the state is the role's and the mission framing's
+    /// alone ([`crate::run::harness_volume`]), and the tree is brought back to
+    /// its commit, its git directory disarmed, before another role or
+    /// mission is handed it ([`crate::run::hand_tree`]).
     pub start: PathBuf,
     /// The mission folder inside the container: writable for what
     /// [`crate::compose::agent_writable`] gives the role, read-only for the

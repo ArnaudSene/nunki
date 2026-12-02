@@ -1100,7 +1100,7 @@ fn a_launch_reads_the_slots_versions_only_once_the_previous_container_is_gone() 
     // what the image carries, so the launch goes on.
     let engine =
         FakeEngine::default().writing_on_stop(&toolchain, "[toolchain]\nchannel = \"1.91.0\"\n");
-    nunki::run::switch_then_serve(&engine, &p, &slot, &paths, false, &serving).unwrap();
+    nunki::run::switch_then_serve(&engine, &p, &slot, &paths, false, &serving, None).unwrap();
     assert!(
         engine.calls().iter().any(|c| matches!(c, Call::Stop(..))),
         "{:?}",
@@ -1113,7 +1113,7 @@ fn a_launch_reads_the_slots_versions_only_once_the_previous_container_is_gone() 
     // what lets the `slot rebuild --slot` the refusal names go on.
     let engine =
         FakeEngine::default().writing_on_stop(&toolchain, "[toolchain]\nchannel = \"1.92.0\"\n");
-    match nunki::run::switch_then_serve(&engine, &p, &slot, &paths, false, &serving) {
+    match nunki::run::switch_then_serve(&engine, &p, &slot, &paths, false, &serving, None) {
         Err(nunki::run::RunError::StaleImage { drift, .. }) => {
             assert!(drift.join(" ").contains("1.92.0"), "{drift:?}")
         }
