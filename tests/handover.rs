@@ -767,6 +767,13 @@ fn the_next_git_sees_only_the_commit(slot: &Slot, planted: &Planted) {
         agent_says(tree, &["rev-parse", &format!("refs/remotes/origin/{BASE}")]).trim(),
         planted.base
     );
+    // The tree and the index are the handed commit's: its files on disk, and
+    // nothing for the agent's git to call changed.
+    assert_eq!(
+        std::fs::read_to_string(tree.join("work.txt")).unwrap(),
+        "the coder's work\n"
+    );
+    assert_eq!(agent_says(tree, &["status", "--porcelain"]), "");
     // The planted rebase cannot be continued, and nothing planted ran.
     assert!(!agent_git(tree, &["rebase", "--continue"]).status.success());
     for mark in &planted.marks {
