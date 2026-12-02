@@ -139,6 +139,11 @@ fn coder_leaves_behind(slot: &Slot, marks: &Path) -> Left {
     ok(tree, &["config", "alias.st", "!touch planted-alias"]);
     ok(tree, &["config", "include.path", "../planted.gitconfig"]);
     std::fs::write(tree.join(".git/info/exclude"), "*.secret\n").unwrap();
+    std::fs::write(
+        tree.join(".git/config.worktree"),
+        "[alias]\n\tco = !touch planted-worktree-alias\n",
+    )
+    .unwrap();
     Left { hooked }
 }
 
@@ -183,6 +188,10 @@ fn nothing_is_left(slot: &Slot, left: &Left, head: &str) {
             .collect();
         assert!(held.is_empty(), ".git/{dir} still holds {held:?}");
     }
+    assert!(
+        !tree.join(".git/config.worktree").exists(),
+        "config.worktree survived the handover"
+    );
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     for planted in ["hooksPath", "alias", "include", "planted"] {
         assert!(!config.contains(planted), "{planted} survived:\n{config}");
@@ -393,8 +402,10 @@ fn a_link_in_place_of_the_hooks_is_replaced_and_never_followed() {
 
 /// A configuration included from elsewhere is never read: an
 /// `include.path` whose file sets a key the closed list keeps would
-/// otherwise choose its value. The included file here is in the tree, where
-/// a run could write it, and it points `origin` somewhere else.
+/// otherwise choose its value. The included file is outside the tree, by an
+/// absolute path, as a file the agent can write on the host would be (its
+/// journal): one inside the tree is gone already, since the tree is cleaned
+/// before the git directory is disarmed. It points `origin` somewhere else.
 #[test]
 fn a_configuration_included_from_elsewhere_is_never_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -405,14 +416,11 @@ fn a_configuration_included_from_elsewhere_is_never_read() {
         .trim()
         .to_string();
     assert!(cloned_from.starts_with('/'), "{cloned_from}");
-    std::fs::write(
-        slot.tree.join("planted.gitconfig"),
-        "[remote \"origin\"]\n\turl = /somewhere/else\n",
-    )
-    .unwrap();
+    let included = dir.path().join("planted.gitconfig");
+    std::fs::write(&included, "[remote \"origin\"]\n\turl = /somewhere/else\n").unwrap();
     ok(
         &slot.tree,
-        &["config", "include.path", "../planted.gitconfig"],
+        &["config", "include.path", &included.display().to_string()],
     );
     // The control: a git that follows includes reads the planted value.
     let followed =
