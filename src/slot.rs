@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::git::{self, GitError};
+use crate::harness::Role;
 use crate::project::Project;
 
 /// Where a project's slots live: a sibling of the repository, so the clone
@@ -548,22 +549,76 @@ pub struct Reset {
 pub fn volumes_of(project: &Project, slot: &Slot) -> Vec<String> {
     let mut names = vec![
         crate::exec::proof_volume(&slot.name),
+        // The slot's own harness state, as every nunki before the state was
+        // made per mission and role wrote it. Listed so that a reset still
+        // removes it; nothing creates it any more.
         format!("nunki-{}-harness", slot.name),
         // Slots made before caches were a declared fragment carry this one.
         // Listed so a reset still removes it; nothing creates it any more.
         format!("nunki-{}-cargo", slot.name),
     ];
+    let missions = known_missions(project);
+    for role in Role::ALL {
+        for mission in &missions {
+            names.push(crate::run::harness_volume(&slot.name, mission, role));
+        }
+    }
     for stack in project.config.stacks.iter().map(|s| &s.name) {
         for path in project.stack_writable(stack) {
-            names.push(crate::run::writable_volume(&slot.name, &path));
+            // Per slot, as before they were per mission: nothing creates
+            // these any more.
+            names.push(format!("nunki-{}-security-{}", slot.name, legacy(&path)));
+            for mission in &missions {
+                names.push(crate::run::writable_volume(&slot.name, mission, &path));
+            }
         }
         for path in project.stack_caches(stack) {
-            names.push(crate::run::cache_volume(&slot.name, &path));
+            names.push(format!("nunki-{}-cache-{}", slot.name, legacy(&path)));
+            for mission in &missions {
+                for role in Role::ALL {
+                    names.push(crate::run::cache_volume(&slot.name, mission, role, &path));
+                }
+            }
         }
     }
     names.sort();
     names.dedup();
     names
+}
+
+/// Every mission the HQ knows, in flight or archived, by its folder: each may
+/// have left volumes in a slot ([`crate::run::harness_volume`]). A directory
+/// that cannot be read names none, and the volumes of its missions stay —
+/// a reset says what it removed, and these are not among them.
+fn known_missions(project: &Project) -> Vec<String> {
+    let mut ids = Vec::new();
+    for dir in [
+        project.hq_root.join("missions"),
+        crate::lifecycle::archive_dir(project),
+    ] {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                ids.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// A path as the per-slot volume names spelled it, before they were per
+/// mission: anything a name cannot hold becomes `-`.
+fn legacy(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 pub fn rm(project: &Project, name: &str, force: bool) -> Result<Slot, SlotError> {

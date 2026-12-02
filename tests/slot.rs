@@ -317,6 +317,11 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
         name: "one".to_string(),
         tree: dir.path().join("nowhere"),
     };
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::CACHES_FILE),
+        "/home/agent/.cargo/registry\n",
+    )
+    .unwrap();
 
     let names = nunki::slot::volumes_of(&project, &slot);
     assert!(
@@ -327,10 +332,46 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
         names.contains(&"nunki-one-harness".to_string()),
         "{names:?}"
     );
+    // The per-slot names every nunki before per-mission state wrote: a
+    // reset still removes them.
     assert!(
-        names.contains(&nunki::run::writable_volume("one", "target")),
+        names.contains(&"nunki-one-security-target".to_string()),
         "{names:?}"
     );
+    assert!(
+        names.contains(&"nunki-one-cache--home-agent--cargo-registry".to_string()),
+        "{names:?}"
+    );
+
+    // And the state of every mission the HQ knows, in flight or archived,
+    // for every role: a reset that missed them would leave a harness state
+    // that has gone bad where nothing else can reach it.
+    std::fs::create_dir_all(project.hq_root.join("missions/m1")).unwrap();
+    std::fs::create_dir_all(nunki::lifecycle::archive_dir(&project).join("m0")).unwrap();
+    let names = nunki::slot::volumes_of(&project, &slot);
+    for mission in ["m0", "m1"] {
+        for role in nunki::harness::Role::ALL {
+            assert!(
+                names.contains(&nunki::run::harness_volume("one", mission, role)),
+                "{mission} {role:?}: {names:?}"
+            );
+        }
+        assert!(
+            names.contains(&nunki::run::writable_volume("one", mission, "target")),
+            "{mission}: {names:?}"
+        );
+        for role in nunki::harness::Role::ALL {
+            assert!(
+                names.contains(&nunki::run::cache_volume(
+                    "one",
+                    mission,
+                    role,
+                    "/home/agent/.cargo/registry"
+                )),
+                "{mission} {role:?}: {names:?}"
+            );
+        }
+    }
 }
 
 /// The slot's Compose project, as `nunki` names it.

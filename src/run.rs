@@ -72,6 +72,12 @@ pub const NUNKI_AT: &str = "/nunki";
 /// the directories above where it starts too. `/work`, where the tree is,
 /// would not do: the image gives it to the agent, and a `CLAUDE.md` or a
 /// `.claude/` written there by one role would be read by the next.
+///
+/// It keeps the tree's files from being loaded as the harness's
+/// configuration. It does not keep code from the tree, run in the same
+/// container, from writing to the role's own harness state during the run:
+/// that state is per mission and role ([`harness_volume`]), so such a write
+/// dies with the role's runs of that mission.
 pub const START_AT: &str = "/nunki/start";
 
 /// Where the advisory database gate 8 reads is mounted, read-only.
@@ -386,6 +392,12 @@ pub fn harness_config(project: &Project, header: &crate::mission::Header) -> cla
     claude_code::Config {
         model: model_for(project, header),
         permission_mode: project.config.permission_mode.clone(),
+        // Named, though it is where the CLI looks by default: named, the
+        // CLI keeps its whole state there, `.claude.json` included, which it
+        // otherwise writes beside it in the container's own layer. There,
+        // it would hold user-scope MCP servers outside the volume that is
+        // this mission's and this role's ([`harness_volume`]).
+        config_dir: crate::image::harness_provisioning(&project.config.harness).config_dir,
         ..Default::default()
     }
 }
@@ -1626,7 +1638,7 @@ pub fn plan(
         secrets: secrets(project),
         kept_out: crate::forge::kept_out(&project.home),
         credentials,
-        volumes: volumes(project, slot, stack, role),
+        volumes: volumes(project, slot, &mission_of(paths), stack, role),
         environment,
         // The container stays up between runs; the harness is exec'd into it.
         command: vec!["sleep".to_string(), "infinity".to_string()],
@@ -1645,7 +1657,25 @@ pub fn plan(
 /// declares what an execution must still be able to write and it is mounted
 /// as a volume of its own (SPEC 4.2, rule 3). What is not declared stays
 /// closed.
-fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<NamedVolume> {
+///
+/// **The harness's state, the caches and the security agent's writable
+/// directories belong to one mission and one role**, never to the slot. A
+/// run writes there outside the tree and its mission files: the agent, or
+/// code from the tree it runs — a build script, a test — and such a write
+/// shows in no diff. Shared by the slot, a settings file or a hook left in
+/// the harness's state by one role would configure the next role's harness,
+/// and a poisoned cache would be read by the next mission. Per mission and
+/// role, it is read again only by that role's next run of that mission,
+/// which is what resuming a session needs (SPEC 4.3). The cost: every mission
+/// and every role starts with cold caches. The clean copy of `HEAD` stays the
+/// slot's (`/work/proof`), and is not this function's to change.
+fn volumes(
+    project: &Project,
+    slot: &Slot,
+    mission: &str,
+    stack: &str,
+    role: Role,
+) -> Vec<NamedVolume> {
     let mut volumes = vec![
         // The clean copy of HEAD that `nunki exec` replays proofs on, and its
         // build cache with it: warmed once per slot and kept (SPEC 4.2,
@@ -1657,7 +1687,7 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     // `/home/agent/.claude`, one harness's default written into the core.
     if let Some(at) = crate::image::harness_provisioning(&project.config.harness).config_dir {
         volumes.push(NamedVolume {
-            name: format!("nunki-{}-harness", slot.name),
+            name: harness_volume(&slot.name, mission, role),
             at,
         });
     }
@@ -1675,7 +1705,7 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     }
     for path in caches {
         volumes.push(NamedVolume {
-            name: cache_volume(&slot.name, &path),
+            name: cache_volume(&slot.name, mission, role, &path),
             at: PathBuf::from(&path),
         });
     }
@@ -1684,25 +1714,61 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     }
     for path in writable(project, stack) {
         volumes.push(NamedVolume {
-            name: writable_volume(&slot.name, &path),
+            name: writable_volume(&slot.name, mission, &path),
             at: PathBuf::from(TREE_AT).join(&path),
         });
     }
     volumes
 }
 
-/// The volume behind one writable directory. Named per profile, not per
-/// slot: SPEC 4.2 says "montés comme volumes propres au profil", and a
-/// `target/` shared with the coder's would hand the security agent a build
-/// tree it is meant to attack from the outside.
-pub fn writable_volume(slot: &str, path: &str) -> String {
-    format!("nunki-{slot}-security-{}", sanitise(path))
+/// The volume the harness keeps its state in, for one mission and one role
+/// ([`volumes`]). It holds the sessions, so the role's next run of the
+/// mission resumes (SPEC 4.3), and whatever else the harness writes in its
+/// config directory.
+///
+/// The parts are joined by `.`, which no slot name, mission id, role or
+/// sanitised path holds, so two different triples never make one name.
+pub fn harness_volume(slot: &str, mission: &str, role: Role) -> String {
+    format!(
+        "nunki-{slot}-harness.{}.{}",
+        sanitise(mission),
+        role::slug(role)
+    )
 }
 
-/// The volume a declared cache is kept in, named after its path so two caches
-/// of one stack cannot collide.
-pub fn cache_volume(slot: &str, path: &str) -> String {
-    format!("nunki-{slot}-cache-{}", sanitise(path))
+/// The volume behind one writable directory of the security agent's, for
+/// one mission. Named per profile, not per slot: SPEC 4.2 says "montés comme
+/// volumes propres au profil", and a `target/` shared with the coder's would
+/// hand the security agent a build tree it is meant to attack from the
+/// outside. Per mission too ([`volumes`]): a build tree another mission's
+/// code wrote is not this mission's to run.
+pub fn writable_volume(slot: &str, mission: &str, path: &str) -> String {
+    format!(
+        "nunki-{slot}-security.{}.{}",
+        sanitise(mission),
+        sanitise(path)
+    )
+}
+
+/// The volume a declared cache is kept in, for one mission and one role
+/// ([`volumes`]). It is named after its path, so that two caches of one
+/// stack cannot collide.
+pub fn cache_volume(slot: &str, mission: &str, role: Role, path: &str) -> String {
+    format!(
+        "nunki-{slot}-cache.{}.{}.{}",
+        sanitise(mission),
+        role::slug(role),
+        sanitise(path)
+    )
+}
+
+/// The mission a folder is, by its name: `hq/missions/<id>`.
+fn mission_of(paths: &Paths) -> String {
+    paths
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// A path as a volume name: anything a name cannot hold becomes `-`.

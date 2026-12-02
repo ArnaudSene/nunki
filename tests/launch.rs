@@ -761,7 +761,7 @@ fn live_the_security_profile_writes_only_what_the_stack_declared() {
             secrets: None,
             kept_out: Vec::new(),
             volumes: vec![NamedVolume {
-                name: nunki::run::writable_volume(slot_name, "target"),
+                name: nunki::run::writable_volume(slot_name, "m1", "target"),
                 at: PathBuf::from("/work/tree/target"),
             }],
             environment: Default::default(),
@@ -783,7 +783,7 @@ fn live_the_security_profile_writes_only_what_the_stack_declared() {
                 "volume",
                 "rm",
                 "-f",
-                &nunki::run::writable_volume(slot_name, "target"),
+                &nunki::run::writable_volume(slot_name, "m1", "target"),
             ])
             .status();
     };

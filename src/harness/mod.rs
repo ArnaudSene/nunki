@@ -46,9 +46,17 @@ pub struct Workspace {
     /// role's run. A harness loads configuration from the directory it starts
     /// in and from those above it — settings, hooks, MCP servers, an
     /// environment file its runtime may read — so a harness started in the
-    /// tree is a harness the tree configures. Started here, what it reads at
-    /// start is what `nunki` put here, and nothing above it is the agent's to
-    /// write.
+    /// tree loads the tree's files as its configuration. Started here, what
+    /// it reads at start is what `nunki` put here, and nothing above it is
+    /// the agent's to write.
+    ///
+    /// What this holds, and no more: the tree's files are never loaded as
+    /// the harness's configuration. Code from the tree that runs in the same
+    /// container — a build script, a test, the launch script — can still
+    /// write to this role's own harness state while the run lasts. That
+    /// state is the role's and the mission's alone, so the write reaches no
+    /// other role and no other mission ([`crate::run::harness_volume`]);
+    /// only separating the harness from the code it runs would close it.
     pub start: PathBuf,
     /// The mission folder inside the container: writable for what
     /// [`crate::compose::agent_writable`] gives the role, read-only for the
@@ -379,7 +387,8 @@ pub trait Harness: Send + Sync {
     /// file of the tree this harness reads as the project's rules, and under
     /// which name. Only links into the workspace, never a file of the
     /// adapter's own: what the harness is given to read at start is the
-    /// project's rules and no configuration, and a link is all that takes.
+    /// project's rules and none of the tree's configuration files, and a
+    /// link is all that takes.
     /// The default is nothing, and then the rules reach the agent through
     /// its role prompt alone.
     fn start(&self, _workspace: &Workspace) -> Vec<StartLink> {

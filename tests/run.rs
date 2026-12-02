@@ -91,6 +91,7 @@ fn the_harness_is_launched_with_the_missions_model_and_the_projects_permission_m
         nunki::harness::claude_code::Config {
             model: Some("claude-opus-5".to_string()),
             permission_mode: "dontAsk".to_string(),
+            config_dir: Some("/home/agent/.claude".into()),
             ..Default::default()
         }
     );
@@ -536,7 +537,8 @@ fn every_role_is_told_its_run_starts_outside_the_tree() {
             "absolute path",
             "`AGENTS.md` at the root of the tree: the project's rules",
             "Only the project's",
-            "a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or a `.env`",
+            "Nothing else of the tree is loaded",
+            "a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or",
             "never loaded",
         ] {
             assert!(
@@ -1968,18 +1970,18 @@ fn only_the_security_profile_carries_the_stacks_writable_volumes() {
     // would hand the security agent the build tree it is meant to attack
     // from outside.
     assert_eq!(
-        run::writable_volume("one", "target"),
-        "nunki-one-security-target"
+        run::writable_volume("one", "m1", "target"),
+        "nunki-one-security.m1.target"
     );
     assert_eq!(
-        run::writable_volume("one", "packages/web/node_modules"),
-        "nunki-one-security-packages-web-node_modules"
+        run::writable_volume("one", "m1", "packages/web/node_modules"),
+        "nunki-one-security.m1.packages-web-node_modules"
     );
     // Declared as well as mounted, or Compose refuses the whole project.
     let declared = doc["volumes"].as_mapping().unwrap();
     assert!(
         declared.contains_key(&nunki::yaml::Value::from(
-            "nunki-one-security-target".to_string()
+            "nunki-one-security.m1.target".to_string()
         )),
         "{declared:?}"
     );
@@ -2298,12 +2300,17 @@ fn the_caches_a_slot_keeps_are_the_ones_its_stack_declares() {
         // Named after the path, so two caches of one stack cannot collide.
         let names: Vec<String> = plan.volumes.iter().map(|v| v.name.clone()).collect();
         assert!(
-            names.contains(&run::cache_volume("one", "/home/agent/.cache/pip")),
+            names.contains(&run::cache_volume(
+                "one",
+                "m1",
+                role,
+                "/home/agent/.cache/pip"
+            )),
             "{names:?}"
         );
         assert_ne!(
-            run::cache_volume("one", "/home/agent/.cache/pip"),
-            run::cache_volume("one", "/home/agent/.venv")
+            run::cache_volume("one", "m1", role, "/home/agent/.cache/pip"),
+            run::cache_volume("one", "m1", role, "/home/agent/.venv")
         );
     }
 }
@@ -2327,7 +2334,7 @@ fn a_stack_that_declares_no_cache_carries_none() {
         names,
         vec![
             nunki::exec::proof_volume("one"),
-            format!("nunki-{}-harness", slot.name),
+            run::harness_volume(&slot.name, "m1", Role::Coder),
         ],
         "the core carried a volume nothing declared"
     );
@@ -2359,7 +2366,7 @@ fn the_harness_says_where_it_keeps_its_sessions() {
     let volume = plan
         .volumes
         .iter()
-        .find(|v| v.name == format!("nunki-{}-harness", slot.name))
+        .find(|v| v.name == run::harness_volume(&slot.name, "m1", Role::Coder))
         .expect("the harness volume is there");
     assert_eq!(
         volume.at, declared,
@@ -2389,7 +2396,7 @@ fn a_harness_that_keeps_nothing_carries_no_volume() {
     let (plan, _) = profile_for(&project, &slot, &header, Role::Coder);
 
     assert!(
-        !plan.volumes.iter().any(|v| v.name.ends_with("-harness")),
+        !plan.volumes.iter().any(|v| v.name.contains("-harness")),
         "{:?}",
         plan.volumes
     );
@@ -3822,4 +3829,225 @@ fn the_removal_alone_leaves_what_the_previous_container_wrote() {
     run::switch_out(&engine, &project, &slot, &profile, "p").unwrap();
 
     assert_eq!(std::fs::read_to_string(&paths.verdict).unwrap(), FORGED);
+}
+
+/// The named volumes the agent of `role` mounts in mission `mission`, read
+/// from the generated profile, as (name, path in the container).
+fn mounted_volumes(
+    project: &Project,
+    slot: &nunki::slot::Slot,
+    header: &nunki::mission::Header,
+    mission: &str,
+    role: Role,
+) -> Vec<(String, String)> {
+    let images = nunki::image::Images {
+        agent: "img/agent".into(),
+        firewall: "img/fw".into(),
+        prober: "img/probe".into(),
+    };
+    let paths = nunki::mission::dir::Paths::of(&project.hq_root, mission);
+    let plan = run::plan(project, slot, "rust", &images, &paths, header, role).unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
+    let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
+    let declared = doc["volumes"].as_mapping().unwrap();
+    doc["services"][nunki::compose::AGENT_SERVICE]["volumes"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .filter_map(|v| {
+            let (name, at) = v.split_once(':')?;
+            // A named volume, not a bind: binds start with `/`.
+            (!name.starts_with('/')).then(|| (name.to_string(), at.to_string()))
+        })
+        .inspect(|(name, _)| {
+            assert!(
+                declared.contains_key(&nunki::yaml::Value::from(name.clone())),
+                "{name} is mounted and not declared"
+            )
+        })
+        .collect()
+}
+
+/// Which mission and role a profile is.
+type Owner = (&'static str, Role);
+/// Its named volumes, as (name, path in the container).
+type Mounted = Vec<(String, String)>;
+
+/// A project whose stack declares a cache and a writable directory, so that
+/// every kind of volume a run writes is in its profiles.
+fn with_caches(dir: &Path) -> Project {
+    let project = project(dir);
+    std::fs::create_dir_all(project.fragment("rust")).unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::CACHES_FILE),
+        "/home/agent/.cargo/registry\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::WRITABLE_FILE),
+        "target\n",
+    )
+    .unwrap();
+    project
+}
+
+/// What a run writes outside the tree and its mission files — the harness's
+/// state, the stack's caches, the security agent's writable directories —
+/// is never read by a run of another role, nor by any run of another
+/// mission: in the generated profiles of two missions and three roles, no
+/// two (mission, role) share a named volume. Such a write shows in no diff,
+/// and a settings file or a hook left in a shared harness state would
+/// configure the next role's harness.
+///
+/// The one exception is named, not hidden: the clean copy of `HEAD`
+/// (`/work/proof`) is still the slot's, and is a separate mission's to close.
+#[test]
+fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let proof = nunki::exec::proof_volume(&slot.name);
+
+    let mut seen: Vec<(Owner, Mounted)> = Vec::new();
+    for mission in ["m1", "m2"] {
+        for role in Role::ALL {
+            let mounted = mounted_volumes(&project, &slot, &header, mission, role);
+            // Each kind is there, so that disjoint means something.
+            for at in ["/home/agent/.claude", "/home/agent/.cargo/registry"] {
+                assert!(
+                    mounted.iter().any(|(_, a)| a == at),
+                    "{mission} {role:?} mounts nothing at {at}: {mounted:?}"
+                );
+            }
+            if role == Role::Security {
+                assert!(
+                    mounted.iter().any(|(_, a)| a == "/work/tree/target"),
+                    "{mounted:?}"
+                );
+            }
+            seen.push(((mission, role), mounted));
+        }
+    }
+    for (i, (one, theirs)) in seen.iter().enumerate() {
+        for (other, others) in &seen[i + 1..] {
+            for (name, at) in theirs {
+                if *name == proof {
+                    continue;
+                }
+                assert!(
+                    !others.iter().any(|(n, _)| n == name),
+                    "{one:?} and {other:?} share {name} at {at}"
+                );
+            }
+        }
+    }
+    // And the exception is the one it says it is.
+    for (_, mounted) in &seen {
+        assert!(
+            mounted
+                .iter()
+                .any(|(n, a)| *n == proof && a == nunki::exec::PROOF_AT),
+            "{mounted:?}"
+        );
+    }
+}
+
+/// A role's next run of the same mission mounts the same harness state and
+/// the same caches: that is what resuming its session needs (SPEC 4.3), and
+/// what keeps a cache warm within a mission.
+#[test]
+fn a_roles_next_run_of_the_same_mission_finds_its_own_state_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    for role in Role::ALL {
+        let first = mounted_volumes(&project, &slot, &header, "m1", role);
+        let again = mounted_volumes(&project, &slot, &header, "m1", role);
+        assert_eq!(first, again, "{role:?}");
+        assert!(
+            first.contains(&(
+                run::harness_volume(&slot.name, "m1", role),
+                "/home/agent/.claude".to_string()
+            )),
+            "{role:?}: {first:?}"
+        );
+    }
+}
+
+/// The harness is told to keep its whole state in the volume that is this
+/// mission's and this role's — `.claude.json` included, which the CLI
+/// otherwise writes beside its config directory, in the container's own
+/// layer.
+#[test]
+fn the_harness_keeps_its_whole_state_in_the_mission_and_roles_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let config = run::harness_config(&project, &header);
+    let mounted = mounted_volumes(&project, &slot, &header, "m1", Role::Coder);
+    let (_, at) = mounted
+        .iter()
+        .find(|(n, _)| *n == run::harness_volume(&slot.name, "m1", Role::Coder))
+        .expect("the harness volume is mounted");
+    assert_eq!(config.config_dir.as_deref(), Some(Path::new(at)));
+    // And the command line hands it to the CLI.
+    let harness = nunki::harness::claude_code::ClaudeCode::new(
+        config,
+        Box::new(nunki::harness::spawn::LocalSpawner),
+    );
+    let request = nunki::harness::RunRequest {
+        role: Role::Coder,
+        workspace: run::workspace(),
+        lot: "L1".into(),
+        attempt: 1,
+        session: nunki::harness::SessionId("s".into()),
+        resume: false,
+        runs_dir: dir.path().join("runs"),
+    };
+    let cmd = harness.command(
+        &request,
+        &Default::default(),
+        &nunki::harness::Exposure::SystemPromptFile("/work/mission/ROLE.md".into()),
+    );
+    assert_eq!(
+        cmd.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        Some(at.as_str())
+    );
+}
+
+/// Two different (slot, mission, role) never make one volume name: the
+/// parts are joined by a character none of them can hold.
+#[test]
+fn a_volume_name_is_never_two_missions_or_two_roles() {
+    // `a` + `b-coder` and `a-b` + `coder` would meet if `-` joined them.
+    assert_ne!(
+        run::harness_volume("one", "a-b", Role::Coder),
+        run::harness_volume("one", "a", Role::Coder),
+    );
+    let names = [
+        run::cache_volume("one", "a", Role::Coder, "b-coder-x"),
+        run::cache_volume("one", "a-coder-b", Role::Coder, "x"),
+        run::cache_volume("one", "a", Role::Integrator, "x"),
+        run::cache_volume("one", "a", Role::Coder, "x"),
+        run::writable_volume("one", "a", "b-target"),
+        run::writable_volume("one", "a-b", "target"),
+    ];
+    for (i, n) in names.iter().enumerate() {
+        for m in &names[i + 1..] {
+            assert_ne!(n, m);
+        }
+    }
+    assert_eq!(
+        run::harness_volume("one", "m1", Role::Security),
+        "nunki-one-harness.m1.security"
+    );
+    assert_eq!(
+        run::cache_volume("one", "m1", Role::Integrator, "/home/agent/.cargo/registry"),
+        "nunki-one-cache.m1.integrator.-home-agent--cargo-registry"
+    );
 }

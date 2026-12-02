@@ -41,10 +41,10 @@ is read-only for you: every command you run starts there, and nothing can be
 built or written in it. The tree is `{tree}`. Begin each command with
 `cd {tree} &&`, and give every file its absolute path. Only the project's
 rules reach your harness from there; read them all the same, and the
-`AGENTS.md` of any directory you work in. Nothing else in the tree configures
-your harness: a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or a `.env` there is
-the project's content, to read and change like any other file, never loaded
-as your own.
+`AGENTS.md` of any directory you work in. Nothing else of the tree is loaded
+as your harness's configuration: a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or
+a `.env` there is the project's content, to read and change like any other
+file, never loaded as your own.
 
 `ALLOWLIST.txt`, in the same folder, lists every name and address this run
 may reach. A firewall enforces it: a name outside it does not resolve, and
