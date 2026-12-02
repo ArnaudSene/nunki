@@ -889,3 +889,37 @@ fn a_coders_rebase_in_progress_survives_its_own_relaunch() {
             .contains("rebase")
     );
 }
+
+/// When the base moved on after the mission branched, its tip is no
+/// ancestor of the handed commit: its objects are handed on all the same, so
+/// the next role's git can read the base a review compares with.
+#[test]
+fn the_bases_tip_is_readable_after_a_handover_once_the_base_moved_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+    std::fs::write(project.root.join("later.txt"), "on the base, later\n").unwrap();
+    ok(&project.root, &["add", "later.txt"]);
+    ok(&project.root, &["commit", "-qm", "later"]);
+    let repo = nunki::git::SlotGit::open(&slot.tree).unwrap();
+    repo.fetch_origin(&project.root).unwrap();
+    let tip = repo.origin_branch(BASE).unwrap();
+    let ancestor = agent_git(&slot.tree, &["merge-base", "--is-ancestor", &tip, "HEAD"]);
+    assert!(!ancestor.status.success(), "the base did not move on");
+
+    hand_tree(
+        &project,
+        &slot,
+        &holder("m1", "0123abcd4567", Role::Security),
+    )
+    .unwrap();
+
+    assert_eq!(
+        agent_says(
+            &slot.tree,
+            &["show", &format!("refs/remotes/origin/{BASE}:later.txt")]
+        ),
+        "on the base, later\n"
+    );
+}
