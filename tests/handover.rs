@@ -414,12 +414,13 @@ fn a_link_in_place_of_the_hooks_is_dropped_and_never_followed() {
     );
 }
 
-/// A configuration included from elsewhere is never read: an
-/// `include.path` whose file sets a key the closed list keeps would
-/// otherwise choose its value. The included file is outside the tree, by an
-/// absolute path, as a file the agent can write on the host would be (its
-/// journal): one inside the tree is gone already, since the tree is cleaned
-/// before the git directory is disarmed. It points `origin` somewhere else.
+/// A configuration included from elsewhere is never read. An
+/// `include.path` whose file sets `remote.origin.url` would choose the
+/// origin if anything read the slot's configuration; nothing does, since a
+/// handover writes the configuration from nunki's own facts
+/// ([`nunki::git::handed_config`]). The included file is outside the tree,
+/// by an absolute path, as a file the agent can write on the host would be
+/// (its journal), and it points `origin` somewhere else.
 #[test]
 fn a_configuration_included_from_elsewhere_is_never_read() {
     let dir = tempfile::tempdir().unwrap();
