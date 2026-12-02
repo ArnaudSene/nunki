@@ -63,6 +63,17 @@ pub const STACK_SCRIPTS: [&str; 5] = [
 /// directory exists only when `nunki` put something in it.
 pub const NUNKI_AT: &str = "/nunki";
 
+/// Where the harness starts, in every profile a harness runs in: a directory
+/// outside the tree, mounted read-only, that holds only what the adapter
+/// declares ([`crate::harness::Workspace::start`], SPEC 4.3).
+///
+/// Under [`NUNKI_AT`], for what that place is: every directory above it is
+/// root's, so none of them is the agent's to write — and a harness reads
+/// the directories above where it starts too. `/work`, where the tree is,
+/// would not do: the image gives it to the agent, and a `CLAUDE.md` or a
+/// `.claude/` written there by one role would be read by the next.
+pub const START_AT: &str = "/nunki/start";
+
 /// Where the advisory database gate 8 reads is mounted, read-only.
 ///
 /// Fixed, and not something the stack chooses: the stack says where it lives
@@ -175,6 +186,8 @@ pub fn judged(project: &Project, stack: &str) -> Vec<Judged> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("the directory the harness starts in could not be made: {0}")]
+    Start(#[from] crate::harness::StartError),
     #[error("mission {0} has already started; `nunki mission status {0}` says where it is")]
     AlreadyStarted(String),
     #[error(transparent)]
@@ -877,6 +890,11 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     // engine given a source that is missing creates a directory there.
     mission_dir::ensure_writable(&paths.dir)?;
 
+    // Where the harness starts, outside the tree, holding what its adapter
+    // declares and nothing else, before the profile that mounts it is
+    // lifted: a bind source that is missing is one the engine creates.
+    ready_start(project, &slot.name)?;
+
     let prompt = paths.dir.join(role::PROMPT_FILE);
     std::fs::write(&prompt, role_prompt(project, role))
         .map_err(|e| RunError::Io(prompt.clone(), e))?;
@@ -980,10 +998,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     std::fs::create_dir_all(&runs).map_err(|e| RunError::Io(runs.clone(), e))?;
     let request = RunRequest {
         role,
-        workspace: Workspace {
-            tree: PathBuf::from(TREE_AT),
-            mission_dir: PathBuf::from(MISSION_AT),
-        },
+        workspace: workspace(),
         lot: l.lot.clone(),
         attempt: l.attempt,
         session,
@@ -1374,6 +1389,35 @@ fn slot_of(tree: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Where a run works, as the container sees it: the same three paths for
+/// every role, and the ones every profile mounts.
+pub fn workspace() -> Workspace {
+    Workspace {
+        tree: PathBuf::from(TREE_AT),
+        mission_dir: PathBuf::from(MISSION_AT),
+        start: PathBuf::from(START_AT),
+    }
+}
+
+/// Make the directory a slot's harness starts in hold what the project's
+/// harness declares and nothing else ([`crate::harness::prepare_start`]), and
+/// say where it is. A harness `nunki` has no adapter for is given an empty
+/// one: nothing from the tree, and its rules through the role prompt.
+pub fn ready_start(project: &Project, slot: &str) -> Result<PathBuf, RunError> {
+    let dir = start_dir(project, slot);
+    let links = crate::image::harness_start(&project.config.harness, &workspace());
+    crate::harness::prepare_start(&dir, &links.unwrap_or_default())?;
+    Ok(dir)
+}
+
+/// The directory, on the host, a slot's harness starts in, mounted at
+/// [`START_AT`]. In the HQ, beside the slot's profile, and never in the
+/// tree: one per slot, so that two slots launching at once never rewrite
+/// the directory under each other's harness.
+pub fn start_dir(project: &Project, slot: &str) -> PathBuf {
+    project.hq_root.join("start").join(slot)
+}
+
 /// Where a slot's current profile is written. One file per slot, regenerated
 /// at every launch (SPEC 4.2).
 pub fn profile_path(project: &Project, slot: &str) -> PathBuf {
@@ -1589,6 +1633,7 @@ pub fn plan(
         perimeter,
         project_services,
         prober: None,
+        start: Some((start_dir(project, &slot.name), PathBuf::from(START_AT))),
     })
 }
 

@@ -1730,6 +1730,7 @@ mod live {
                 perimeter,
                 project_services: Some(lifted),
                 prober: None,
+                start: None,
             };
             let docker = nunki::engine::docker::Docker::real();
             let yaml = generate(&plan, nunki::engine::Engine::dialect(&docker)).unwrap();

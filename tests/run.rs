@@ -520,6 +520,33 @@ fn each_profile_is_written_where_a_restarted_hq_finds_it() {
     assert!(!path.starts_with(&project.root));
 }
 
+/// Every role is told what moved: its run starts outside the tree, in a
+/// directory that is read-only for it, so its commands start there and
+/// reach the tree by its path; the project's rules still reach it; and the
+/// tree's own harness files are content, never its configuration (SPEC 4.3).
+#[test]
+fn every_role_is_told_its_run_starts_outside_the_tree() {
+    for role in Role::ALL {
+        let text = prompt(role);
+        for must in [
+            "Your run starts outside the tree, in `/nunki/start`",
+            "read-only for you",
+            "The tree is `/work/tree`",
+            "`cd /work/tree &&`",
+            "absolute path",
+            "`AGENTS.md` at the root of the tree: the project's rules",
+            "Only the project's",
+            "a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or a `.env`",
+            "never loaded",
+        ] {
+            assert!(
+                text.contains(must),
+                "{role:?} is not told {must:?}:\n{text}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_role_prompts_say_what_the_role_may_not_do() {
     let coder = prompt(Role::Coder);

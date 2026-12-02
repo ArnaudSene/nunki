@@ -19,6 +19,7 @@ fn request(resume: bool) -> RunRequest {
         workspace: Workspace {
             tree: PathBuf::from("/work/tree"),
             mission_dir: PathBuf::from("/work/mission"),
+            start: PathBuf::from("/nunki/start"),
         },
         lot: "L2".into(),
         attempt: 1,
@@ -66,7 +67,8 @@ fn the_command_line_is_headless_refuses_prompts_and_never_bare() {
         );
     }
     assert!(!line.contains("--resume"));
-    assert_eq!(cmd.cwd, PathBuf::from("/work/tree"));
+    // Outside the tree: see the_harness_starts_outside_the_tree_in_every_role.
+    assert_eq!(cmd.cwd, PathBuf::from("/nunki/start"));
     // Without a config dir, the CLI keeps its own (the human's login).
     assert!(!cmd.env.contains_key("CLAUDE_CONFIG_DIR"));
     // The lot and the mission folder reach the agent in its first message.
@@ -368,8 +370,10 @@ fn live_a_real_headless_run_finishes_with_a_result() {
     );
     let req = RunRequest {
         workspace: Workspace {
-            tree: dir.path().to_path_buf(),
+            tree: dir.path().join("tree"),
             mission_dir: dir.path().join("m"),
+            // Beside the tree, never in it, as in a container.
+            start: dir.path().join("start"),
         },
         session: SessionId(uuid_v4()),
         // A run on the host: the container view and the host view coincide
@@ -377,6 +381,7 @@ fn live_a_real_headless_run_finishes_with_a_result() {
         runs_dir: dir.path().join("runs"),
         ..request(false)
     };
+    nunki::harness::prepare_start(&req.workspace.start, &nunki.start(&req.workspace)).unwrap();
     let exposure = Exposure::UserMessage("Reply with exactly the word OK and nothing else.".into());
     let handle = nunki
         .launch(&req, &GuardSetup::default(), &exposure)

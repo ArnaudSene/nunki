@@ -543,6 +543,7 @@ fn write_profile(dir: &Path, slot: &str, role: nunki::harness::Role, name: &str)
             .unwrap(),
         )),
         prober: None,
+        start: None,
     };
 
     let path = dir.join(name);

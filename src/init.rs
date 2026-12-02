@@ -403,7 +403,9 @@ fn create_if_absent(
 }
 
 /// `CLAUDE.md` is the one file whose *content* matters to another tool
-/// (SPEC 4.1). Claude Code reads `AGENTS.md` on its own, but only where no
+/// (SPEC 4.1) — to a Claude Code a human starts in the repository: nunki's
+/// agents start outside the tree and read `AGENTS.md` alone
+/// ([`crate::harness::Workspace::start`]). Claude Code reads `AGENTS.md` on its own, but only where no
 /// `CLAUDE.md` stands in front of it: one that exists is read in its place.
 /// So an existing one has to import `AGENTS.md`, and an absent one is
 /// written as that import alone — which serves a Claude Code too old to
@@ -430,11 +432,14 @@ fn claude_md(root: &Path, actions: &mut Vec<Action>) -> Result<(), InitError> {
     let why = if text.contains("AGENTS.md") {
         "it already imports AGENTS.md".to_string()
     } else {
-        // Not rewritten, and not silently accepted either: Claude Code reads
-        // this file in place of AGENTS.md, so the project's rules never load,
-        // and `nunki check` is red until a human adds the import.
-        "it does not import AGENTS.md, and Claude Code reads it in place of \
-         AGENTS.md — add `@AGENTS.md` to it; `nunki check` is red until you do"
+        // Not rewritten, and not silently accepted either: a Claude Code a
+        // human starts in the repository reads this file in place of
+        // AGENTS.md, and nunki's agents, which start outside the tree, never
+        // read it at all — `nunki check` is amber while it says what
+        // AGENTS.md does not.
+        "it does not import AGENTS.md: a Claude Code started in the repository reads it in \
+         place of AGENTS.md — add `@AGENTS.md` to it; nunki's agents never read it, only \
+         AGENTS.md, so move into AGENTS.md what they must know"
             .to_string()
     };
     actions.push(Action::LeftAlone(path, why));

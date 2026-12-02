@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::spawn::{CommandSpec, Presence, Signal, Spawned, Spawner};
 use super::{
     Exposure, Fault, GuardSetup, Harness, HarnessError, Outcome, Progress, Provisioning, Role,
-    RunHandle, RunRequest, RunState, Usage,
+    RunHandle, RunRequest, RunState, StartLink, Usage, Workspace,
 };
 
 /// The settings this harness is launched with, as a JSON string —
@@ -192,7 +192,9 @@ impl ClaudeCode {
         CommandSpec {
             program: self.config.program.clone(),
             args,
-            cwd: request.workspace.tree.clone(),
+            // Never the tree: a harness started there reads the tree's own
+            // settings, hooks and MCP servers (SPEC 4.3). See [`Workspace::start`].
+            cwd: request.workspace.start.clone(),
             env,
         }
     }
@@ -325,6 +327,15 @@ impl Harness for ClaudeCode {
                 format!("--allowedTools={}", tools.join(",")),
                 "--settings".to_string(),
                 SETTINGS.to_string(),
+                // Comfort, not the guard: the run starts outside the tree
+                // ([`Workspace::start`]), where no `.mcp.json` is. This also
+                // keeps out the MCP servers the CLI would read from its own
+                // config directory. Measured on 2.1.331, started in a tree
+                // whose `.mcp.json` names a binary: without it the binary
+                // ran, with it, it did not, and `AGENTS.md` still loaded.
+                // `--setting-sources user`, the other comfort on offer, was
+                // measured too and dropped: with it, `AGENTS.md` did not load.
+                "--strict-mcp-config".to_string(),
             ],
         }
     }
@@ -561,7 +572,32 @@ impl Harness for ClaudeCode {
     fn expose(&self, _role: Role, prompt_file: PathBuf) -> Exposure {
         Exposure::SystemPromptFile(prompt_file)
     }
+
+    /// `AGENTS.md`, linked to the tree's, and nothing else (SPEC 4.1).
+    ///
+    /// The CLI reads an `AGENTS.md` in the directory it starts in on its
+    /// own, and through a link (measured on 2.1.331: its text is in every
+    /// request, under the link's name). A `CLAUDE.md` importing
+    /// `@/work/tree/AGENTS.md` would not do: an import from outside the
+    /// directory the CLI starts in is one it asks a human to approve, and
+    /// under `-p` the line stays a line — measured, the rules' text was in no
+    /// request. No `CLAUDE.md` here either, then, which is also what keeps
+    /// `AGENTS.md` from being shadowed.
+    ///
+    /// The tree's own `CLAUDE.md`, `.claude/` and `.mcp.json` are not linked:
+    /// they are the project's content, which the agent reads and edits like
+    /// any other, and not this harness's configuration.
+    fn start(&self, workspace: &Workspace) -> Vec<StartLink> {
+        vec![StartLink {
+            name: RULES.to_string(),
+            target: workspace.tree.join(RULES),
+        }]
+    }
 }
+
+/// The project's rules, as every harness that supports them names them
+/// (SPEC 4.1).
+const RULES: &str = "AGENTS.md";
 
 /// What a stream-json log says so far.
 #[derive(Debug, Default, PartialEq, Eq)]
