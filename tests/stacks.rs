@@ -1121,3 +1121,82 @@ fn a_launch_reads_the_slots_versions_only_once_the_previous_container_is_gone() 
     }
     assert!(engine.calls().iter().any(|c| matches!(c, Call::Stop(..))));
 }
+
+/// The tree is handed to the new role inside the switch: after the previous
+/// role's container is gone, so nothing a process left in it plants on its
+/// way out survives, and before the tree's versions are read. The fake
+/// engine's `stop` stands in for that process, planting a self-ignored
+/// `.cargo/` that names a runner as the container is removed.
+#[test]
+fn the_tree_is_handed_on_only_once_the_previous_container_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), &["rust"]);
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&p.root)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(
+        p.root.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.91.0\"\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-qm",
+        "first",
+    ]);
+    let slot = nunki::slot::add(&p, "one").unwrap();
+    std::fs::create_dir_all(slot.tree.join(".cargo")).unwrap();
+    std::fs::write(slot.tree.join(".cargo/.gitignore"), "*\n").unwrap();
+    let planted = slot.tree.join(".cargo/config.toml");
+
+    let paths = nunki::mission::dir::Paths::of(&p.hq_root, "m1");
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    nunki::mission::dir::ensure_writable(&paths.dir).unwrap();
+    let profile = nunki::run::profile_path(&p, "one");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "services: {}\n").unwrap();
+    let engine_bin = engine_with(dir.path(), "RUST_VERSION=1.91.0");
+    let serving = nunki::run::Serving {
+        stack: "rust",
+        engine_bin: &engine_bin,
+        image: "nunki/x:latest",
+    };
+    let to = nunki::run::Holder {
+        mission: "m1".into(),
+        framing: "0123abcd4567".into(),
+        role: nunki::harness::Role::Integrator,
+    };
+
+    let engine = nunki::engine::fake::FakeEngine::default()
+        .writing_on_stop(&planted, "[build]\nrustc-wrapper = \"/tmp/planted\"\n");
+    nunki::run::switch_then_serve(&engine, &p, &slot, &paths, false, &serving, Some(&to)).unwrap();
+
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|c| matches!(c, nunki::engine::fake::Call::Stop(..))),
+        "the previous container was not taken down, and the test proves nothing"
+    );
+    assert!(
+        !slot.tree.join(".cargo").exists(),
+        "what the previous container planted on its way out survived the handover"
+    );
+    assert_eq!(
+        std::fs::read_to_string(nunki::run::handed_path(&p, "one")).unwrap(),
+        "m1\n0123abcd4567\nintegrator\n"
+    );
+}

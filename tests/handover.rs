@@ -390,3 +390,39 @@ fn a_link_in_place_of_the_hooks_is_replaced_and_never_followed() {
         "nunki followed the link"
     );
 }
+
+/// A configuration included from elsewhere is never read: an
+/// `include.path` whose file sets a key the closed list keeps would
+/// otherwise choose its value. The included file here is in the tree, where
+/// a run could write it, and it points `origin` somewhere else.
+#[test]
+fn a_configuration_included_from_elsewhere_is_never_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = add(&project, "one").unwrap();
+    let cloned_from = String::from_utf8(git(&slot.tree, &["config", "remote.origin.url"]).stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(cloned_from.starts_with('/'), "{cloned_from}");
+    std::fs::write(
+        slot.tree.join("planted.gitconfig"),
+        "[remote \"origin\"]\n\turl = /somewhere/else\n",
+    )
+    .unwrap();
+    ok(
+        &slot.tree,
+        &["config", "include.path", "../planted.gitconfig"],
+    );
+    // The control: a git that follows includes reads the planted value.
+    let followed =
+        String::from_utf8(git(&slot.tree, &["config", "remote.origin.url"]).stdout).unwrap();
+    assert_eq!(followed.trim(), "/somewhere/else");
+
+    hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+
+    let config = std::fs::read_to_string(slot.tree.join(".git/config")).unwrap();
+    assert!(config.contains(&cloned_from), "{config}");
+    assert!(!config.contains("/somewhere/else"), "{config}");
+    assert!(!config.contains("include"), "{config}");
+}
