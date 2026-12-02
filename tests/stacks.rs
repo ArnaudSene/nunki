@@ -1178,6 +1178,8 @@ fn the_tree_is_handed_on_only_once_the_previous_container_is_gone() {
         mission: "m1".into(),
         framing: "0123abcd4567".into(),
         role: nunki::harness::Role::Integrator,
+        branch: "main".into(),
+        base: "main".into(),
     };
 
     let engine = nunki::engine::fake::FakeEngine::default()

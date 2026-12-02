@@ -890,52 +890,138 @@ impl SlotGit {
         Ok(())
     }
 
-    /// Leave the slot's git directory nothing that a git run in the slot
-    /// executes or reads as configuration. The agent's own git, in its
-    /// container, runs the hooks it finds there and reads its `config`: a
-    /// `pre-commit` hook, a `core.hooksPath`, an alias, a filter driver, an
-    /// `include.path`. A run of one role could otherwise leave them for the
-    /// next role's git, outside any diff.
+    /// Rebuild the slot's git directory from what the mirror holds, which no
+    /// run writes: what a handover leaves for the next run's git
+    /// ([`crate::run::hand_tree`]).
     ///
-    /// - `hooks/` and `info/` are emptied. `info/` holds `exclude`,
-    ///   `attributes`, `grafts` and `sparse-checkout`, each read by git in
-    ///   the slot. A link in place of either directory is replaced with an
-    ///   empty directory.
-    /// - `config` is rewritten from a closed list ([`disarmed_config`]),
-    ///   read with `git config --file`, which follows no `include`.
-    /// - `config.worktree` is removed.
+    /// The agent's own git, in its container, reads everything the slot's
+    /// `.git` holds: hooks, configuration, replacement refs (loose or in
+    /// `packed-refs`), notes, an operation left in progress, `modules/`,
+    /// `worktrees/`, `shallow`, other branches, tags, a `HEAD` pointing
+    /// elsewhere, and object files rewritten in place under their old id.
+    /// git checks no object's hash when it reads it. So nothing of the old
+    /// directory is kept, and nothing is removed from a list of dangers.
+    /// The new one holds a closed list, each entry written by `nunki`:
     ///
-    /// The objects and the refs are untouched: what they say is the commit
-    /// handed on, which the mirror reads with replacement refs ignored.
-    pub fn disarm(&self) -> Result<(), GitError> {
-        for dir in ["hooks", "info"] {
-            empty_dir(&self.gitdir.join(dir))?;
+    /// - `HEAD`, naming `branch`;
+    /// - `config`, from [`handed_config`]: the object format the mirror is
+    ///   in, the filesystem's booleans from the mirror's own configuration,
+    ///   and `origin` as the caller names it, never as the slot does;
+    /// - `objects/pack/`: one pack of every object reachable from the handed
+    ///   commit and from the base's tip, written by `pack-objects` from the
+    ///   mirror, whose objects were hashed when they were fetched;
+    /// - `refs/heads/<branch>`, at the commit the mirror holds for it;
+    /// - `refs/remotes/origin/<base>`, at what [`SlotGit::fetch_origin`]
+    ///   last fetched, when it fetched one: never what the slot's own
+    ///   remote-tracking ref says, which a run can move to shrink the diff a
+    ///   review reads;
+    /// - empty `refs/tags/`, `objects/info/`;
+    /// - the index, which [`SlotGit::reset_hard`] writes afterwards.
+    ///
+    /// Built beside the mirror, outside the tree, and moved into place: the
+    /// old directory is set aside first and removed once the new one stands.
+    pub fn rebuild_gitdir(&self, branch: &str, base: &str, origin: &Path) -> Result<(), GitError> {
+        for name in [branch, base] {
+            let mut git = host_git();
+            git.args(["check-ref-format", "--branch", name]);
+            finish(git, &["check-ref-format"], &self.at(), None)?;
         }
-        let worktree = self.gitdir.join("config.worktree");
-        match std::fs::symlink_metadata(&worktree) {
-            Ok(_) => std::fs::remove_file(&worktree).map_err(|e| GitError::Io(worktree, e))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(GitError::Io(worktree, e)),
-        }
-        let config = self.gitdir.join("config");
-        let listed = match std::fs::symlink_metadata(&config) {
-            Ok(m) if m.is_file() => {
-                let args = ["config", "--file"];
-                let mut git = host_git();
-                git.args(args)
-                    .arg(&config)
-                    .args(["--no-includes", "--null", "--list"]);
-                let raw = raw_output(git, &args, &self.at())?;
-                parse_config_list(&raw)
-            }
-            // A link, a directory, or nothing: read as no configuration.
-            _ => Vec::new(),
+        let handed = self.run(&[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ])?;
+        self.refuse_gitlinks_at(&handed)?;
+        let base_tip = self.origin_branch(base);
+        let format = self.run(&["rev-parse", "--show-object-format"])?;
+        let boolean = |key: &str| {
+            self.run(&["config", "--bool", "--get", key])
+                .ok()
+                .and_then(|v| match v.as_str() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                })
         };
-        let kept = disarmed_config(&listed);
-        let staging = tempfile::tempdir().map_err(|e| GitError::Io(PathBuf::from("."), e))?;
-        let file = staging.path().join("config");
-        std::fs::write(&file, b"").map_err(|e| GitError::Io(file.clone(), e))?;
-        for (key, value) in &kept {
+        let config = handed_config(
+            &format,
+            &Facts {
+                filemode: boolean("core.filemode"),
+                ignorecase: boolean("core.ignorecase"),
+                precomposeunicode: boolean("core.precomposeunicode"),
+            },
+            origin,
+        );
+
+        let beside = |what: &str| {
+            let name = self
+                .mirror
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "slot".into());
+            self.mirror
+                .with_file_name(format!("{name}.{what}-{}", unique()))
+        };
+        let staged = beside("gitdir");
+        let built = self.build_gitdir(&staged, branch, base, &handed, base_tip.as_deref(), &config);
+        if let Err(e) = built {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(e);
+        }
+        let old = beside("old");
+        std::fs::rename(&self.gitdir, &old).map_err(|e| GitError::Io(self.gitdir.clone(), e))?;
+        if let Err(e) = std::fs::rename(&staged, &self.gitdir) {
+            // Put the old one back rather than leave the slot with none.
+            let _ = std::fs::rename(&old, &self.gitdir);
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(GitError::Io(self.gitdir.clone(), e));
+        }
+        std::fs::remove_dir_all(&old).map_err(|e| GitError::Io(old, e))?;
+        self.forget_sync()?;
+        self.sync()
+    }
+
+    /// The new git directory of [`SlotGit::rebuild_gitdir`], at `dir`.
+    fn build_gitdir(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base: &str,
+        handed: &str,
+        base_tip: Option<&str>,
+        config: &[(String, String)],
+    ) -> Result<(), GitError> {
+        let io = |path: &Path| {
+            let path = path.to_path_buf();
+            move |e| GitError::Io(path, e)
+        };
+        for sub in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
+            let path = dir.join(sub);
+            std::fs::create_dir_all(&path).map_err(io(&path))?;
+        }
+        let write = |relative: &str, bytes: &[u8]| -> Result<(), GitError> {
+            let path = dir.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(io(parent))?;
+            }
+            std::fs::write(&path, bytes).map_err(io(&path))
+        };
+        write("HEAD", format!("ref: refs/heads/{branch}\n").as_bytes())?;
+        write(
+            &format!("refs/heads/{branch}"),
+            format!("{handed}\n").as_bytes(),
+        )?;
+        let mut tips = format!("{handed}\n");
+        if let Some(tip) = base_tip {
+            write(
+                &format!("refs/remotes/origin/{base}"),
+                format!("{tip}\n").as_bytes(),
+            )?;
+            tips.push_str(&format!("{tip}\n"));
+        }
+        let file = dir.join("config");
+        std::fs::write(&file, b"").map_err(io(&file))?;
+        for (key, value) in config {
             let args = ["config", "--file"];
             let mut git = host_git();
             git.args(args)
@@ -943,8 +1029,12 @@ impl SlotGit {
                 .args([key.as_str(), value.as_str()]);
             finish(git, &args, &self.at(), None)?;
         }
-        let bytes = std::fs::read(&file).map_err(|e| GitError::Io(file.clone(), e))?;
-        self.write_into_slot("config", &bytes)
+        let pack = dir.join("objects/pack/pack").display().to_string();
+        self.run_with_input(
+            &["pack-objects", "--revs", "--quiet", &pack],
+            tips.as_bytes(),
+        )?;
+        Ok(())
     }
 
     /// Put the slot on its existing branch `branch`, carrying uncommitted
@@ -1773,90 +1863,62 @@ fn is_id(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The configuration a disarmed slot keeps ([`SlotGit::disarm`]), from what
-/// its `config` listed: a closed list, and only values known to be inert.
-/// Everything else is dropped — hooks paths, aliases, filter and diff
-/// drivers, includes, editors, pagers, credential helpers, `fsmonitor`,
-/// `sshCommand`, and every key nobody listed here.
+/// What the filesystem under a slot is, as git found it when it made the
+/// mirror ([`SlotGit::rebuild_gitdir`]): read from the mirror's own
+/// configuration, which no run writes, never from the slot's. `None` where
+/// git wrote nothing, and then nothing is written either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub filemode: Option<bool>,
+    pub ignorecase: Option<bool>,
+    pub precomposeunicode: Option<bool>,
+}
+
+/// The configuration of a rebuilt slot ([`SlotGit::rebuild_gitdir`]): a
+/// closed list, each value nunki's.
 ///
-/// - `core.repositoryformatversion` and `extensions.objectformat`, kept when
-///   they hold a value git defines, so that a sha256 clone still reads;
-/// - `core.bare`, `core.filemode` and `core.logallrefupdates`, set as a
-///   clone sets them, whatever the slot says;
-/// - `remote.origin.url`, kept only as an absolute path — the human's
-///   repository, which no container holds — with the default refspec.
-pub fn disarmed_config(listed: &[(String, String)]) -> Vec<(String, String)> {
-    let said = |key: &str| {
-        listed
-            .iter()
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v.as_str())
-    };
-    let mut kept = Vec::new();
-    let version = said("core.repositoryformatversion")
-        .filter(|v| matches!(*v, "0" | "1"))
-        .unwrap_or("0");
-    kept.push((
+/// - `core.repositoryformatversion`, and `extensions.objectformat` for a
+///   sha256 repository: what the mirror's object format requires;
+/// - `core.bare` and `core.logallrefupdates`, as a clone sets them;
+/// - `core.filemode`, `core.ignorecase` and `core.precomposeunicode`, as
+///   booleans, from [`Facts`]: without the last two, git misreads a tree on
+///   a case-insensitive or decomposing filesystem;
+/// - `remote.origin.url`, the human's repository as the caller names it,
+///   which no container holds, with the default refspec.
+///
+/// Nothing else: no hooks path, alias, filter, driver, include, editor,
+/// pager, helper, `fsmonitor` nor `sshCommand` can be in it.
+pub fn handed_config(format: &str, facts: &Facts, origin: &Path) -> Vec<(String, String)> {
+    let sha256 = format == "sha256";
+    let mut kept = vec![(
         "core.repositoryformatversion".to_string(),
-        version.to_string(),
+        if sha256 { "1" } else { "0" }.to_string(),
+    )];
+    let flag = |b: bool| if b { "true" } else { "false" }.to_string();
+    kept.push((
+        "core.filemode".to_string(),
+        flag(facts.filemode.unwrap_or(true)),
     ));
-    kept.push(("core.filemode".to_string(), "true".to_string()));
     kept.push(("core.bare".to_string(), "false".to_string()));
     kept.push(("core.logallrefupdates".to_string(), "true".to_string()));
-    if let Some(format @ ("sha1" | "sha256")) = said("extensions.objectformat") {
-        kept.push(("extensions.objectformat".to_string(), format.to_string()));
+    if let Some(b) = facts.ignorecase {
+        kept.push(("core.ignorecase".to_string(), flag(b)));
     }
-    if let Some(url) = said("remote.origin.url").filter(|u| u.starts_with('/')) {
-        kept.push(("remote.origin.url".to_string(), url.to_string()));
-        kept.push((
-            "remote.origin.fetch".to_string(),
-            "+refs/heads/*:refs/remotes/origin/*".to_string(),
-        ));
+    if let Some(b) = facts.precomposeunicode {
+        kept.push(("core.precomposeunicode".to_string(), flag(b)));
     }
+    if sha256 {
+        kept.push(("extensions.objectformat".to_string(), "sha256".to_string()));
+    }
+    kept.push((
+        "remote.origin.url".to_string(),
+        origin.display().to_string(),
+    ));
+    kept.push((
+        "remote.origin.fetch".to_string(),
+        "+refs/heads/*:refs/remotes/origin/*".to_string(),
+    ));
     kept
-}
-
-/// What `git config --null --list` printed: `key\nvalue` entries, each
-/// ended by NUL. A key with no value has no newline.
-fn parse_config_list(raw: &[u8]) -> Vec<(String, String)> {
-    raw.split(|b| *b == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let text = String::from_utf8_lossy(entry);
-            match text.split_once('\n') {
-                Some((key, value)) => (key.to_string(), value.to_string()),
-                None => (text.into_owned(), String::new()),
-            }
-        })
-        .collect()
-}
-
-/// Leave `dir` an empty directory: every entry removed, and a link or a file
-/// in its place replaced with a directory. Never follows a link.
-fn empty_dir(dir: &Path) -> Result<(), GitError> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(m) if m.is_dir() => {
-            for entry in std::fs::read_dir(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))? {
-                let path = entry
-                    .map_err(|e| GitError::Io(dir.to_path_buf(), e))?
-                    .path();
-                let meta =
-                    std::fs::symlink_metadata(&path).map_err(|e| GitError::Io(path.clone(), e))?;
-                if meta.is_dir() {
-                    std::fs::remove_dir_all(&path)
-                } else {
-                    std::fs::remove_file(&path)
-                }
-                .map_err(|e| GitError::Io(path.clone(), e))?;
-            }
-            return Ok(());
-        }
-        Ok(_) => std::fs::remove_file(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(GitError::Io(dir.to_path_buf(), e)),
-    }
-    std::fs::create_dir(dir).map_err(|e| GitError::Io(dir.to_path_buf(), e))
 }
 
 #[cfg(test)]

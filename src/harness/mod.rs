@@ -58,7 +58,7 @@ pub struct Workspace {
     /// such code writes reaches no other role and no other mission through
     /// two doors nunki keeps: the state is the role's and the mission framing's
     /// alone ([`crate::run::harness_volume`]), and the tree is brought back to
-    /// its commit, its git directory disarmed, before another role or
+    /// its commit, its git directory rebuilt, before another role or
     /// mission is handed it ([`crate::run::hand_tree`]).
     pub start: PathBuf,
     /// The mission folder inside the container: writable for what

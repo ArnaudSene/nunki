@@ -790,6 +790,10 @@ pub struct Holder {
     /// ([`MissionState::framing`]).
     pub framing: String,
     pub role: Role,
+    /// The mission's branch, and its base, from the frozen header: what the
+    /// rebuilt git directory holds ([`git::SlotGit::rebuild_gitdir`]).
+    pub branch: String,
+    pub base: String,
 }
 
 impl Holder {
@@ -804,9 +808,10 @@ impl Holder {
 }
 
 /// Hand the slot's tree to `to`. If it was last handed to anyone else,
-/// bring it to exactly the commit it holds first ([`git::SlotGit::reset_hard`])
-/// and disarm its git directory ([`git::SlotGit::disarm`]). Returns whether
-/// it did.
+/// rebuild its git directory from the mirror, holding only the mission's
+/// branch at the commit handed on and the base's tip as nunki fetched it
+/// ([`git::SlotGit::rebuild_gitdir`]), then bring the tree to exactly that
+/// commit ([`git::SlotGit::reset_hard`]). Returns whether it did.
 ///
 /// Nothing a run leaves in the slot's tree, outside the commit it hands on,
 /// may reach a run of another role or of another mission. That covers:
@@ -814,14 +819,17 @@ impl Holder {
 /// - ignored files, and files that ignore themselves (a `.cargo/` holding its
 ///   own `.gitignore`);
 /// - `target/` and every other build output, whatever its dates;
-/// - the hooks and configuration of the tree's git directory, which the next
-///   role's git would run.
+/// - whatever the tree's git directory holds that the next role's git runs
+///   or reads: hooks, configuration, replacement refs, notes, an operation
+///   left in progress, other branches, tags, a moved `HEAD` or base, and
+///   object files rewritten in place. None of it is kept.
 ///
 /// None of it shows in a diff, so the gates cannot be what stops it. It
 /// applies at a mission's start, since the slot was last handed to another
 /// mission or to nobody, and whenever the role changes. It does not apply
 /// between two runs of the same role of the same framing: a run relaunched
-/// after a pause or a cut keeps its uncommitted work.
+/// after a pause or a cut keeps its uncommitted work, and an operation it
+/// left in progress.
 ///
 /// The record of who holds the tree is the HQ's ([`handed_path`]), which no
 /// container mounts. It is written only once the tree is handed: a
@@ -834,8 +842,8 @@ pub fn hand_tree(project: &Project, slot: &Slot, to: &Holder) -> Result<bool, Ru
         return Ok(false);
     }
     let repo = git::SlotGit::open(&slot.tree)?;
+    repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
     repo.reset_hard()?;
-    repo.disarm()?;
     if let Some(dir) = record.parent() {
         std::fs::create_dir_all(dir).map_err(|e| RunError::Io(dir.to_path_buf(), e))?;
     }
@@ -924,7 +932,7 @@ pub fn switch_then_serve(
 ///    against the image ([`switch_then_serve`]): until the previous agent
 ///    container is gone, a process in it can write that tree;
 ///    between the two, the tree is handed to this role ([`hand_tree`]): brought
-///    to exactly its commit, its git directory disarmed, unless this role of
+///    to exactly its commit, its git directory rebuilt, unless this role of
 ///    this framing held it last;
 /// 3. start the application, in the new profile, **before** the agent (rule
 ///    2);
@@ -1041,6 +1049,8 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
             mission: mission_of(paths),
             framing: l.framing.to_string(),
             role,
+            branch: header.branch.clone(),
+            base: header.base.clone(),
         }),
     )?;
 
