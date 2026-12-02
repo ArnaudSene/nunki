@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::{Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, Writer};
+use super::{
+    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, ProjectVolume, Writer,
+};
 
 /// What was asked of the engine, in order, for a test to assert on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub enum Call {
     Writers(String),
     Remove(Vec<String>),
     RemoveVolume(String),
+    ProjectVolumes(String),
 }
 
 /// A container [`Engine::writers`] reports, and the one Compose project it
@@ -53,6 +56,9 @@ pub struct FakeEngine {
     volumes: Mutex<std::collections::BTreeSet<String>>,
     /// Volumes some other project's container mounts: never removable here.
     held: Mutex<std::collections::BTreeSet<String>>,
+    /// The name a volume was declared under, when it differs from the
+    /// engine's: what Compose's project prefix makes of it.
+    keys: Mutex<BTreeMap<String, String>>,
     /// Containers the engine is asked about and does not answer for.
     unanswered: Mutex<std::collections::BTreeSet<String>>,
     /// Containers an `up` makes, listed from then on.
@@ -86,6 +92,7 @@ impl Default for FakeEngine {
             write_on_stop: Mutex::new(None),
             lifted: Mutex::new(Vec::new()),
             volumes: Mutex::new(Default::default()),
+            keys: Mutex::new(Default::default()),
             held: Mutex::new(Default::default()),
             unanswered: Mutex::new(Default::default()),
             made_on_up: Mutex::new(Vec::new()),
@@ -114,6 +121,16 @@ impl FakeEngine {
     pub fn with_volume(self, name: &str) -> Self {
         self.volumes.lock().unwrap().insert(name.to_string());
         self
+    }
+
+    /// A named volume Compose created: the engine names it `name`, the
+    /// profile declared it as `key`.
+    pub fn with_compose_volume(self, name: &str, key: &str) -> Self {
+        self.keys
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), key.to_string());
+        self.with_volume(name)
     }
 
     /// A named volume a container outside the project mounts: it exists,
@@ -459,6 +476,27 @@ impl Engine for FakeEngine {
         }
         self.volumes.lock().unwrap().remove(name);
         Ok(true)
+    }
+
+    /// Every volume the fake holds, with the key it was declared under: its
+    /// own name, unless [`FakeEngine::with_compose_volume`] gave another. The
+    /// fake has one project.
+    fn project_volumes(&self, project: &str) -> Result<Vec<ProjectVolume>, EngineError> {
+        self.record(Call::ProjectVolumes(project.to_string()));
+        Ok(self
+            .volumes()
+            .into_iter()
+            .map(|name| ProjectVolume {
+                key: self
+                    .keys
+                    .lock()
+                    .unwrap()
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| name.clone()),
+                name,
+            })
+            .collect())
     }
 }
 

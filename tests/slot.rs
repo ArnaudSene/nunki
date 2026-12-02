@@ -343,34 +343,29 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
         "{names:?}"
     );
 
-    // And the state of every mission the HQ knows, in flight or archived,
-    // for every role: a reset that missed them would leave a harness state
-    // that has gone bad where nothing else can reach it.
-    std::fs::create_dir_all(project.hq_root.join("missions/m1")).unwrap();
-    std::fs::create_dir_all(nunki::lifecycle::archive_dir(&project).join("m0")).unwrap();
-    let names = nunki::slot::volumes_of(&project, &slot);
-    for mission in ["m0", "m1"] {
-        for role in nunki::harness::Role::ALL {
-            assert!(
-                names.contains(&nunki::run::harness_volume("one", mission, role)),
-                "{mission} {role:?}: {names:?}"
-            );
-        }
-        assert!(
-            names.contains(&nunki::run::writable_volume("one", mission, "target")),
-            "{mission}: {names:?}"
-        );
-        for role in nunki::harness::Role::ALL {
-            assert!(
-                names.contains(&nunki::run::cache_volume(
-                    "one",
-                    mission,
-                    role,
-                    "/home/agent/.cargo/registry"
-                )),
-                "{mission} {role:?}: {names:?}"
-            );
-        }
+    // The per-mission ones are named after a value frozen in each mission's
+    // state, so they are recognised rather than listed: whatever the
+    // mission, its framing or the role, they are this slot's. A project
+    // service's volume, and another slot's, are not.
+    for key in [
+        nunki::run::harness_volume("one", "m1", "0123abcd4567", nunki::harness::Role::Coder),
+        nunki::run::cache_volume(
+            "one",
+            "gone",
+            "89abcdef0123",
+            nunki::harness::Role::Security,
+            "/home/agent/.cargo/registry",
+        ),
+        nunki::run::writable_volume("one", "m2", "fedcba987654", "target"),
+    ] {
+        assert!(nunki::slot::owns(&project, &slot, &key), "{key}");
+    }
+    for key in [
+        "dbdata".to_string(),
+        nunki::run::harness_volume("two", "m1", "0123abcd4567", nunki::harness::Role::Coder),
+        "nunki-one-harnessed".to_string(),
+    ] {
+        assert!(!nunki::slot::owns(&project, &slot, &key), "{key}");
     }
 }
 
@@ -529,6 +524,7 @@ fn resetting_refuses_while_a_run_or_a_campaign_is_in_flight_in_the_slot() {
         pushed: None,
         updated_at: "2026-09-10T00:00:00Z".into(),
         revision: 0,
+        framing: None,
     };
     store.save(&state).unwrap();
     let engine = FakeEngine::default().with_lifted(the_agent());
@@ -740,6 +736,7 @@ fn a_run_in_another_slot_does_not_block_a_reset() {
         pushed: None,
         updated_at: "2026-09-10T00:00:00Z".into(),
         revision: 0,
+        framing: None,
     };
     store.save(&state).unwrap();
 
@@ -780,6 +777,7 @@ fn running(project: &Project, id: &str) -> nunki::state::MissionState {
         pushed: None,
         updated_at: "2026-09-10T00:00:00Z".into(),
         revision: 0,
+        framing: None,
     };
     nunki::state::Store::open(&project.hq_root)
         .unwrap()
@@ -1393,4 +1391,99 @@ fn a_rebuild_reads_the_engines_own_answer_by_where_the_tree_lands() {
     );
     assert!(said.contains("`docker stop 8d2e4f6a0b1c"), "{said}");
     assert!(!called.get());
+}
+
+/// `slot reset` clears every per-mission volume of the slot, including those
+/// of a mission whose folder and state are gone, which no name derived from
+/// the HQ could find. It finds them by asking the engine for the slot's
+/// Compose project, and removes only its own: never a volume of the
+/// project's services, nor another slot's.
+#[test]
+fn resetting_clears_the_volumes_of_a_mission_whose_folder_and_state_are_gone() {
+    use nunki::engine::fake::{Call, FakeEngine};
+    use nunki::harness::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = repository(dir.path());
+    let slot = add(&project, "one").unwrap();
+    // No folder and no state for `gone`: removed by hand, both.
+    assert!(!project.hq_root.join("missions/gone").exists());
+    let forgotten = [
+        nunki::run::harness_volume("one", "gone", "0123abcd4567", Role::Coder),
+        nunki::run::harness_volume("one", "gone", "0123abcd4567", Role::Security),
+        nunki::run::cache_volume(
+            "one",
+            "gone",
+            "0123abcd4567",
+            Role::Integrator,
+            "/home/agent/.cargo/registry",
+        ),
+        nunki::run::writable_volume("one", "gone", "0123abcd4567", "target"),
+    ];
+    let kept = [
+        "dbdata".to_string(),
+        nunki::run::harness_volume("two", "gone", "0123abcd4567", Role::Coder),
+        "someone-elses-volume".to_string(),
+    ];
+    let mut engine = FakeEngine::default();
+    for name in forgotten.iter().chain(kept.iter()) {
+        engine = engine.with_volume(name);
+    }
+
+    let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
+
+    let mut removed = reset.volumes.clone();
+    removed.sort();
+    let mut expected = forgotten.to_vec();
+    expected.sort();
+    assert_eq!(removed, expected);
+    let mut left = engine.volumes();
+    left.sort();
+    let mut kept = kept.to_vec();
+    kept.sort();
+    assert_eq!(left, kept);
+    assert!(
+        engine
+            .calls
+            .lock()
+            .unwrap()
+            .contains(&Call::ProjectVolumes(compose_project(&project))),
+        "the engine was not asked for the slot's project"
+    );
+    let _ = slot;
+}
+
+/// On a real engine Compose prefixes the volumes it creates with the
+/// project's name. A reset recognises the slot's own by the name the profile
+/// declared, and removes them by the engine's name, the only one the engine
+/// knows them by.
+#[test]
+fn resetting_removes_a_compose_volume_by_the_engines_name_and_knows_it_by_its_declared_one() {
+    use nunki::harness::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = repository(dir.path());
+    let slot = add(&project, "one").unwrap();
+    let prefix = format!("{}_", compose_project(&project));
+    let harness = nunki::run::harness_volume("one", "gone", "0123abcd4567", Role::Coder);
+    let engine = nunki::engine::fake::FakeEngine::default()
+        .with_compose_volume(&format!("{prefix}{harness}"), &harness)
+        .with_compose_volume(&format!("{prefix}dbdata"), "dbdata")
+        .with_compose_volume(
+            &format!("{prefix}{}", nunki::exec::proof_volume("one")),
+            &nunki::exec::proof_volume("one"),
+        );
+
+    let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
+
+    let mut removed = reset.volumes.clone();
+    removed.sort();
+    let mut expected = vec![
+        format!("{prefix}{harness}"),
+        format!("{prefix}{}", nunki::exec::proof_volume("one")),
+    ];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert_eq!(engine.volumes(), [format!("{prefix}dbdata")]);
+    let _ = slot;
 }

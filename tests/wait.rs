@@ -60,6 +60,7 @@ fn state_of(flow: Flow) -> MissionState {
         pushed: None,
         updated_at: "2026-10-05T10:00:00Z".into(),
         revision: 0,
+        framing: None,
     }
 }
 

@@ -282,6 +282,9 @@ pub fn system_plan(
         paths,
         header,
         Role::Integrator,
+        // The check runs no harness and frames no mission: its volumes are
+        // its own slot's (`<slot>-check`), under one fixed value.
+        "check",
     )?;
     plan.command = vec!["sleep".to_string(), "600".to_string()];
 

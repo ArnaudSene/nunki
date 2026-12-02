@@ -91,6 +91,7 @@ impl World {
                 pushed: None,
                 updated_at: "2026-09-10T00:00:00Z".into(),
                 revision: 0,
+                framing: None,
             })
             .unwrap();
         Self { _dir: dir, project }
@@ -356,6 +357,7 @@ fn archiving_twice_says_so() {
             pushed: None,
             updated_at: String::new(),
             revision: 0,
+            framing: None,
         })
         .unwrap();
     world.at(&[

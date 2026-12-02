@@ -59,6 +59,7 @@ fn state(id: &str) -> MissionState {
         pushed: None,
         updated_at: String::new(),
         revision: 0,
+        framing: None,
     }
 }
 

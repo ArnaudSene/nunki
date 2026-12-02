@@ -442,6 +442,32 @@ pub fn start(
         .map(|l| l.id.clone())
         .unwrap_or_else(|| "L1".to_string());
 
+    // The state before the launch, so that the value unique to this framing
+    // is chosen where every later launch reads it, and frozen with it
+    // ([`MissionState::framing`]).
+    let mut state = MissionState {
+        id: id.to_string(),
+        slot: slot.name.clone(),
+        flow: Flow::new(header.clone()).map_err(crate::state::StateError::Flow)?,
+        run: None,
+        run_account: None,
+        app: None,
+        verdicts: Vec::new(),
+        accepted: Vec::new(),
+        stopped: None,
+        harness_down: None,
+        // Counted when `nunki verify` reads it back, like every other run.
+        spent: Default::default(),
+        spared: None,
+        decided: None,
+        cut: None,
+        coder_session: None,
+        pushed: None,
+        updated_at: String::new(),
+        revision: 0,
+        framing: None,
+    };
+    let framing = state.framing();
     let launched = launch(&Launching {
         project,
         slot,
@@ -453,32 +479,14 @@ pub fn start(
         lot,
         attempt: 1,
         session: None,
+        framing: &framing,
         // The mission's first run: there is nothing to continue.
         continues: false,
     })?;
-    let session = launched.run.session.clone();
-
-    let mut state = MissionState {
-        id: id.to_string(),
-        slot: slot.name.clone(),
-        flow: Flow::new(header).map_err(crate::state::StateError::Flow)?,
-        run: Some(launched.run),
-        run_account: Some(launched.account),
-        app: launched.app,
-        verdicts: Vec::new(),
-        accepted: Vec::new(),
-        stopped: None,
-        harness_down: None,
-        // Counted when `nunki verify` reads it back, like every other run.
-        spent: Default::default(),
-        spared: None,
-        decided: None,
-        cut: None,
-        coder_session: Some(session),
-        pushed: None,
-        updated_at: String::new(),
-        revision: 0,
-    };
+    state.coder_session = Some(launched.run.session.clone());
+    state.run = Some(launched.run);
+    state.run_account = Some(launched.account);
+    state.app = launched.app;
     store.save(&state)?;
     state.updated_at = crate::state::now_rfc3339();
     Ok(Started {
@@ -617,6 +625,10 @@ pub struct Launching<'a> {
     pub attempt: u32,
     /// The harness session to resume, or `None` for a fresh one.
     pub session: Option<SessionId>,
+    /// The value unique to the mission's framing, frozen in its state
+    /// ([`MissionState::framing`]): what the volumes this run writes are
+    /// named after.
+    pub framing: &'a str,
     /// This launch continues a run that was cut before `nunki` concluded it
     /// ([`MissionState::continues`]), and `VERDICT.json` is kept. Every
     /// other launch is a new run and starts with the file empty. Not the
@@ -911,7 +923,9 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     std::fs::write(&prompt, role_prompt(project, role))
         .map_err(|e| RunError::Io(prompt.clone(), e))?;
 
-    let plan = plan(project, slot, &stack, &images, paths, header, role)?;
+    let plan = plan(
+        project, slot, &stack, &images, paths, header, role, l.framing,
+    )?;
     let ports_dropped = ports_dropped(&plan);
     // The perimeter the firewall is about to enforce, written where the agent
     // reads: an autonomous agent cannot ask why a name does not resolve.
@@ -1512,6 +1526,11 @@ fn refs(branch: &str) -> String {
 /// It takes no token, so no profile can carry one (#170): the subscription
 /// token reaches the run through [`ContainerSpawner::passing_secret`], at the
 /// exec that starts the harness, and is written into no file.
+///
+/// `framing` is the value unique to the mission's framing, frozen in its
+/// state ([`MissionState::framing`]): the volumes the run writes outside the
+/// tree are named after it.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     project: &Project,
     slot: &Slot,
@@ -1520,6 +1539,7 @@ pub fn plan(
     paths: &Paths,
     header: &crate::mission::Header,
     role: Role,
+    framing: &str,
 ) -> Result<Plan, RunError> {
     let profile = Profile::of(role);
     // By name, through the one place a name becomes an adapter: the core
@@ -1638,7 +1658,7 @@ pub fn plan(
         secrets: secrets(project),
         kept_out: crate::forge::kept_out(&project.home),
         credentials,
-        volumes: volumes(project, slot, &mission_of(paths), stack, role),
+        volumes: volumes(project, slot, &mission_of(paths), framing, stack, role),
         environment,
         // The container stays up between runs; the harness is exec'd into it.
         command: vec!["sleep".to_string(), "infinity".to_string()],
@@ -1673,6 +1693,7 @@ fn volumes(
     project: &Project,
     slot: &Slot,
     mission: &str,
+    framing: &str,
     stack: &str,
     role: Role,
 ) -> Vec<NamedVolume> {
@@ -1687,7 +1708,7 @@ fn volumes(
     // `/home/agent/.claude`, one harness's default written into the core.
     if let Some(at) = crate::image::harness_provisioning(&project.config.harness).config_dir {
         volumes.push(NamedVolume {
-            name: harness_volume(&slot.name, mission, role),
+            name: harness_volume(&slot.name, mission, framing, role),
             at,
         });
     }
@@ -1705,7 +1726,7 @@ fn volumes(
     }
     for path in caches {
         volumes.push(NamedVolume {
-            name: cache_volume(&slot.name, mission, role, &path),
+            name: cache_volume(&slot.name, mission, framing, role, &path),
             at: PathBuf::from(&path),
         });
     }
@@ -1714,7 +1735,7 @@ fn volumes(
     }
     for path in writable(project, stack) {
         volumes.push(NamedVolume {
-            name: writable_volume(&slot.name, mission, &path),
+            name: writable_volume(&slot.name, mission, framing, &path),
             at: PathBuf::from(TREE_AT).join(&path),
         });
     }
@@ -1728,10 +1749,11 @@ fn volumes(
 ///
 /// The parts are joined by `.`, which no slot name, mission id, role or
 /// sanitised path holds, so two different triples never make one name.
-pub fn harness_volume(slot: &str, mission: &str, role: Role) -> String {
+pub fn harness_volume(slot: &str, mission: &str, framing: &str, role: Role) -> String {
     format!(
-        "nunki-{slot}-harness.{}.{}",
+        "nunki-{slot}-harness.{}.{}.{}",
         sanitise(mission),
+        sanitise(framing),
         role::slug(role)
     )
 }
@@ -1742,10 +1764,11 @@ pub fn harness_volume(slot: &str, mission: &str, role: Role) -> String {
 /// hand the security agent a build tree it is meant to attack from the
 /// outside. Per mission too ([`volumes`]): a build tree another mission's
 /// code wrote is not this mission's to run.
-pub fn writable_volume(slot: &str, mission: &str, path: &str) -> String {
+pub fn writable_volume(slot: &str, mission: &str, framing: &str, path: &str) -> String {
     format!(
-        "nunki-{slot}-security.{}.{}",
+        "nunki-{slot}-security.{}.{}.{}",
         sanitise(mission),
+        sanitise(framing),
         sanitise(path)
     )
 }
@@ -1753,13 +1776,33 @@ pub fn writable_volume(slot: &str, mission: &str, path: &str) -> String {
 /// The volume a declared cache is kept in, for one mission and one role
 /// ([`volumes`]). It is named after its path, so that two caches of one
 /// stack cannot collide.
-pub fn cache_volume(slot: &str, mission: &str, role: Role, path: &str) -> String {
+pub fn cache_volume(slot: &str, mission: &str, framing: &str, role: Role, path: &str) -> String {
     format!(
-        "nunki-{slot}-cache.{}.{}.{}",
+        "nunki-{slot}-cache.{}.{}.{}.{}",
         sanitise(mission),
+        sanitise(framing),
         role::slug(role),
         sanitise(path)
     )
+}
+
+/// The prefixes of every per-mission volume of slot `slot`, whatever the
+/// mission, its framing or the role: what [`crate::slot::reset`] recognises
+/// as the slot's own among the volumes the engine lists, including those
+/// of a mission whose folder and state are gone.
+pub fn per_mission_prefixes(slot: &str) -> [String; 3] {
+    [
+        format!("nunki-{slot}-harness."),
+        format!("nunki-{slot}-cache."),
+        format!("nunki-{slot}-security."),
+    ]
+}
+
+/// A new value unique to a mission's framing ([`MissionState::framing`]):
+/// twelve hexadecimal digits, from the same source as a session's
+/// identifier ([`session_id`]), so two framings of one id never meet.
+pub fn new_framing() -> String {
+    session_id().replace('-', "")[..12].to_string()
 }
 
 /// The mission a folder is, by its name: `hq/missions/<id>`.

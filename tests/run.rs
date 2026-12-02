@@ -8,6 +8,10 @@ use nunki::project::{Config, Project, ProtectedPaths};
 use nunki::role;
 use nunki::run;
 
+/// A value unique to a framing, as [`run::new_framing`] makes one: fixed here,
+/// for the tests that are not about it.
+const FRAMING: &str = "0123abcd4567";
+
 fn project(dir: &Path) -> Project {
     Project::at(
         dir.join("repo"),
@@ -369,6 +373,7 @@ fn a_run_profile_carries_the_clean_copy_of_head() {
             bounds: Default::default(),
         },
         nunki::harness::Role::Coder,
+        FRAMING,
     )
     .unwrap();
     let engine = nunki::engine::fake::FakeEngine::default();
@@ -468,6 +473,7 @@ fn the_agent_reads_the_perimeter_its_firewall_enforces() {
             &paths,
             &header(integration),
             role,
+            FRAMING,
         )
         .unwrap();
         let text = run::allowlist(role, &plan.perimeter);
@@ -1232,7 +1238,10 @@ fn profile_for(
         prober: "img/probe".into(),
     };
     let paths = nunki::mission::dir::Paths::of(&project.hq_root, "m1");
-    let plan = run::plan(project, slot, "rust", &images, &paths, header, role).unwrap();
+    let plan = run::plan(
+        project, slot, "rust", &images, &paths, header, role, FRAMING,
+    )
+    .unwrap();
     let engine = nunki::engine::fake::FakeEngine::default();
     let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
     (plan, nunki::yaml::from_str(&written).unwrap())
@@ -1385,6 +1394,7 @@ fn plan_err(project: &Project, slot: &nunki::slot::Slot) -> run::RunError {
         &paths,
         &header_with(with_services()),
         Role::Integrator,
+        FRAMING,
     )
     .unwrap_err()
 }
@@ -1970,18 +1980,18 @@ fn only_the_security_profile_carries_the_stacks_writable_volumes() {
     // would hand the security agent the build tree it is meant to attack
     // from outside.
     assert_eq!(
-        run::writable_volume("one", "m1", "target"),
-        "nunki-one-security.m1.target"
+        run::writable_volume("one", "m1", FRAMING, "target"),
+        "nunki-one-security.m1.0123abcd4567.target"
     );
     assert_eq!(
-        run::writable_volume("one", "m1", "packages/web/node_modules"),
-        "nunki-one-security.m1.packages-web-node_modules"
+        run::writable_volume("one", "m1", FRAMING, "packages/web/node_modules"),
+        "nunki-one-security.m1.0123abcd4567.packages-web-node_modules"
     );
     // Declared as well as mounted, or Compose refuses the whole project.
     let declared = doc["volumes"].as_mapping().unwrap();
     assert!(
         declared.contains_key(&nunki::yaml::Value::from(
-            "nunki-one-security.m1.target".to_string()
+            "nunki-one-security.m1.0123abcd4567.target".to_string()
         )),
         "{declared:?}"
     );
@@ -2303,14 +2313,15 @@ fn the_caches_a_slot_keeps_are_the_ones_its_stack_declares() {
             names.contains(&run::cache_volume(
                 "one",
                 "m1",
+                FRAMING,
                 role,
                 "/home/agent/.cache/pip"
             )),
             "{names:?}"
         );
         assert_ne!(
-            run::cache_volume("one", "m1", role, "/home/agent/.cache/pip"),
-            run::cache_volume("one", "m1", role, "/home/agent/.venv")
+            run::cache_volume("one", "m1", FRAMING, role, "/home/agent/.cache/pip"),
+            run::cache_volume("one", "m1", FRAMING, role, "/home/agent/.venv")
         );
     }
 }
@@ -2334,7 +2345,7 @@ fn a_stack_that_declares_no_cache_carries_none() {
         names,
         vec![
             nunki::exec::proof_volume("one"),
-            run::harness_volume(&slot.name, "m1", Role::Coder),
+            run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder),
         ],
         "the core carried a volume nothing declared"
     );
@@ -2366,7 +2377,7 @@ fn the_harness_says_where_it_keeps_its_sessions() {
     let volume = plan
         .volumes
         .iter()
-        .find(|v| v.name == run::harness_volume(&slot.name, "m1", Role::Coder))
+        .find(|v| v.name == run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder))
         .expect("the harness volume is there");
     assert_eq!(
         volume.at, declared,
@@ -2845,6 +2856,7 @@ fn a_launch_refuses_a_database_declared_in_the_projects_home() {
         &paths,
         &header,
         Role::Coder,
+        FRAMING,
     )
     .unwrap();
     assert!(
@@ -3838,6 +3850,7 @@ fn mounted_volumes(
     slot: &nunki::slot::Slot,
     header: &nunki::mission::Header,
     mission: &str,
+    framing: &str,
     role: Role,
 ) -> Vec<(String, String)> {
     let images = nunki::image::Images {
@@ -3846,7 +3859,10 @@ fn mounted_volumes(
         prober: "img/probe".into(),
     };
     let paths = nunki::mission::dir::Paths::of(&project.hq_root, mission);
-    let plan = run::plan(project, slot, "rust", &images, &paths, header, role).unwrap();
+    let plan = run::plan(
+        project, slot, "rust", &images, &paths, header, role, framing,
+    )
+    .unwrap();
     let engine = nunki::engine::fake::FakeEngine::default();
     let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
     let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
@@ -3914,7 +3930,7 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     let mut seen: Vec<(Owner, Mounted)> = Vec::new();
     for mission in ["m1", "m2"] {
         for role in Role::ALL {
-            let mounted = mounted_volumes(&project, &slot, &header, mission, role);
+            let mounted = mounted_volumes(&project, &slot, &header, mission, FRAMING, role);
             // Each kind is there, so that disjoint means something.
             for at in ["/home/agent/.claude", "/home/agent/.cargo/registry"] {
                 assert!(
@@ -3965,12 +3981,12 @@ fn a_roles_next_run_of_the_same_mission_finds_its_own_state_again() {
     let slot = slot_at(dir.path());
     let header = header_with(with_services());
     for role in Role::ALL {
-        let first = mounted_volumes(&project, &slot, &header, "m1", role);
-        let again = mounted_volumes(&project, &slot, &header, "m1", role);
+        let first = mounted_volumes(&project, &slot, &header, "m1", FRAMING, role);
+        let again = mounted_volumes(&project, &slot, &header, "m1", FRAMING, role);
         assert_eq!(first, again, "{role:?}");
         assert!(
             first.contains(&(
-                run::harness_volume(&slot.name, "m1", role),
+                run::harness_volume(&slot.name, "m1", FRAMING, role),
                 "/home/agent/.claude".to_string()
             )),
             "{role:?}: {first:?}"
@@ -3989,10 +4005,10 @@ fn the_harness_keeps_its_whole_state_in_the_mission_and_roles_volume() {
     let slot = slot_at(dir.path());
     let header = header_with(with_services());
     let config = run::harness_config(&project, &header);
-    let mounted = mounted_volumes(&project, &slot, &header, "m1", Role::Coder);
+    let mounted = mounted_volumes(&project, &slot, &header, "m1", FRAMING, Role::Coder);
     let (_, at) = mounted
         .iter()
-        .find(|(n, _)| *n == run::harness_volume(&slot.name, "m1", Role::Coder))
+        .find(|(n, _)| *n == run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder))
         .expect("the harness volume is mounted");
     assert_eq!(config.config_dir.as_deref(), Some(Path::new(at)));
     // And the command line hands it to the CLI.
@@ -4026,16 +4042,16 @@ fn the_harness_keeps_its_whole_state_in_the_mission_and_roles_volume() {
 fn a_volume_name_is_never_two_missions_or_two_roles() {
     // `a` + `b-coder` and `a-b` + `coder` would meet if `-` joined them.
     assert_ne!(
-        run::harness_volume("one", "a-b", Role::Coder),
-        run::harness_volume("one", "a", Role::Coder),
+        run::harness_volume("one", "a-b", FRAMING, Role::Coder),
+        run::harness_volume("one", "a", FRAMING, Role::Coder),
     );
     let names = [
-        run::cache_volume("one", "a", Role::Coder, "b-coder-x"),
-        run::cache_volume("one", "a-coder-b", Role::Coder, "x"),
-        run::cache_volume("one", "a", Role::Integrator, "x"),
-        run::cache_volume("one", "a", Role::Coder, "x"),
-        run::writable_volume("one", "a", "b-target"),
-        run::writable_volume("one", "a-b", "target"),
+        run::cache_volume("one", "a", FRAMING, Role::Coder, "b-coder-x"),
+        run::cache_volume("one", "a-coder-b", FRAMING, Role::Coder, "x"),
+        run::cache_volume("one", "a", FRAMING, Role::Integrator, "x"),
+        run::cache_volume("one", "a", FRAMING, Role::Coder, "x"),
+        run::writable_volume("one", "a", FRAMING, "b-target"),
+        run::writable_volume("one", "a-b", FRAMING, "target"),
     ];
     for (i, n) in names.iter().enumerate() {
         for m in &names[i + 1..] {
@@ -4043,11 +4059,205 @@ fn a_volume_name_is_never_two_missions_or_two_roles() {
         }
     }
     assert_eq!(
-        run::harness_volume("one", "m1", Role::Security),
-        "nunki-one-harness.m1.security"
+        run::harness_volume("one", "m1", FRAMING, Role::Security),
+        "nunki-one-harness.m1.0123abcd4567.security"
     );
     assert_eq!(
-        run::cache_volume("one", "m1", Role::Integrator, "/home/agent/.cargo/registry"),
-        "nunki-one-cache.m1.integrator.-home-agent--cargo-registry"
+        run::cache_volume(
+            "one",
+            "m1",
+            FRAMING,
+            Role::Integrator,
+            "/home/agent/.cargo/registry"
+        ),
+        "nunki-one-cache.m1.0123abcd4567.integrator.-home-agent--cargo-registry"
     );
+}
+
+/// A header whose flow ends at `Verified` after its lot and the final gates:
+/// no integration and no security agent, so that a mission can be finished
+/// and archived without lifting anything.
+fn gates_only() -> nunki::mission::Header {
+    nunki::mission::Header {
+        security: nunki::mission::Security::Gates,
+        ..header_with(nunki::mission::Integration::None {
+            reason: "nothing external".to_string(),
+        })
+    }
+}
+
+/// A mission's state as `run::start` writes it before its first launch: no
+/// run yet, and no framing chosen.
+fn fresh_state(id: &str) -> nunki::state::MissionState {
+    nunki::state::MissionState {
+        id: id.into(),
+        slot: "one".into(),
+        flow: nunki::mission::flow::Flow::new(gates_only()).unwrap(),
+        run: None,
+        run_account: None,
+        app: None,
+        verdicts: Vec::new(),
+        accepted: Vec::new(),
+        stopped: None,
+        harness_down: None,
+        spent: Default::default(),
+        spared: None,
+        decided: None,
+        cut: None,
+        coder_session: None,
+        pushed: None,
+        updated_at: String::new(),
+        revision: 0,
+        framing: None,
+    }
+}
+
+/// Every role's named volumes for mission `mission` under `framing`, from
+/// the generated profiles.
+fn every_roles_volumes(
+    project: &Project,
+    slot: &nunki::slot::Slot,
+    mission: &str,
+    framing: &str,
+) -> Vec<(Role, Mounted)> {
+    let header = header_with(with_services());
+    Role::ALL
+        .iter()
+        .map(|&role| {
+            (
+                role,
+                mounted_volumes(project, slot, &header, mission, framing, role),
+            )
+        })
+        .collect()
+}
+
+/// No volume of `before` is in `after`, but the slot's `/work/proof`, which
+/// is a separate mission's to close.
+fn share_nothing(slot: &nunki::slot::Slot, before: &[(Role, Mounted)], after: &[(Role, Mounted)]) {
+    let proof = nunki::exec::proof_volume(&slot.name);
+    for (role, mounted) in before {
+        assert!(
+            mounted.iter().any(|(_, at)| at == "/home/agent/.claude"),
+            "{role:?} has no harness volume, and disjoint would prove nothing"
+        );
+        for (name, at) in mounted {
+            if *name == proof {
+                continue;
+            }
+            for (other, theirs) in after {
+                assert!(
+                    !theirs.iter().any(|(n, _)| n == name),
+                    "the first {role:?} and the second {other:?} share {name} at {at}"
+                );
+            }
+        }
+    }
+}
+
+/// Frame m1, finish it and archive it, then frame m1 again: the second
+/// mission mounts none of the first one's volumes. The id is free again once
+/// its mission is archived, and the harness state and caches the first
+/// one's code may have poisoned would otherwise be the second one's.
+#[test]
+fn a_mission_framed_again_under_an_archived_id_shares_no_volume_with_the_first() {
+    use nunki::mission::flow::Event;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let store = nunki::state::Store::open(&project.hq_root).unwrap();
+
+    nunki::mission::dir::create(&project.hq_root, "m1", &gates_only(), "Do it.").unwrap();
+    let mut first = fresh_state("m1");
+    let framing = first.framing();
+    let before = every_roles_volumes(&project, &slot, "m1", &framing);
+    for event in [
+        Event::RunEnded {
+            outcome: nunki::harness::Outcome::Finished(Default::default()),
+            lot_done: true,
+        },
+        Event::GatesPassed,
+        Event::GatesPassed,
+    ] {
+        first.flow.advance(event).unwrap();
+    }
+    store.save(&first).unwrap();
+    nunki::lifecycle::archive(&project, "m1").unwrap();
+
+    nunki::mission::dir::create(&project.hq_root, "m1", &gates_only(), "Do it again.").unwrap();
+    assert!(store.load("m1").is_err(), "the id is free again");
+    let mut second = fresh_state("m1");
+    let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
+
+    share_nothing(&slot, &before, &after);
+}
+
+/// The same, with the first mission's folder and state removed by hand
+/// rather than archived: nothing is left that says the id was ever used,
+/// and the second mission still mounts none of the first one's volumes.
+#[test]
+fn a_mission_framed_again_after_its_folder_was_removed_by_hand_shares_no_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let store = nunki::state::Store::open(&project.hq_root).unwrap();
+
+    let paths =
+        nunki::mission::dir::create(&project.hq_root, "m1", &gates_only(), "Do it.").unwrap();
+    let mut first = fresh_state("m1");
+    let before = every_roles_volumes(&project, &slot, "m1", &first.framing());
+    store.save(&first).unwrap();
+
+    std::fs::remove_dir_all(&paths.dir).unwrap();
+    std::fs::remove_file(store.root().join("missions/m1.json")).unwrap();
+
+    nunki::mission::dir::create(&project.hq_root, "m1", &gates_only(), "Do it again.").unwrap();
+    let mut second = fresh_state("m1");
+    let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
+
+    share_nothing(&slot, &before, &after);
+}
+
+/// One mission's volume names are the same from one run to the next: the
+/// value unique to its framing is chosen once, frozen in its state, and
+/// read back by every later launch, so a role resumes its session and finds
+/// its caches again (SPEC 4.3).
+#[test]
+fn one_missions_volume_names_are_the_same_from_one_run_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let store = nunki::state::Store::open(&project.hq_root).unwrap();
+    nunki::mission::dir::create(&project.hq_root, "m1", &gates_only(), "Do it.").unwrap();
+
+    // The first launch chooses it, and the state is saved after it.
+    let mut state = fresh_state("m1");
+    let framing = state.framing();
+    store.save(&state).unwrap();
+    let first = every_roles_volumes(&project, &slot, "m1", &framing);
+
+    // Every later launch reads the state back and asks again.
+    for _ in 0..2 {
+        let mut again = store.load("m1").unwrap();
+        let read_back = again.framing();
+        assert_eq!(read_back, framing);
+        assert_eq!(
+            every_roles_volumes(&project, &slot, "m1", &read_back),
+            first
+        );
+        store.save(&again).unwrap();
+    }
+}
+
+/// A new framing value is new: two draws never meet, and each is a name
+/// part, with no `.` to make two names one.
+#[test]
+fn a_framing_value_is_new_each_time_and_fits_in_a_name() {
+    let drawn: std::collections::BTreeSet<String> = (0..64).map(|_| run::new_framing()).collect();
+    assert_eq!(drawn.len(), 64);
+    for value in &drawn {
+        assert_eq!(value.len(), 12, "{value}");
+        assert!(value.chars().all(|c| c.is_ascii_hexdigit()), "{value}");
+    }
 }

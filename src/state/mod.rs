@@ -149,6 +149,21 @@ pub struct MissionState {
     /// read as 0.
     #[serde(default)]
     pub revision: u64,
+    /// A value unique to this framing of the mission, chosen once and kept for
+    /// every run, volet and security round. The volumes a run writes outside
+    /// the tree are named after it, beside the mission's id
+    /// ([`crate::run::harness_volume`]).
+    ///
+    /// Not the id alone. An id is free again once its mission is archived, or
+    /// once its folder is removed by hand. A mission framed again under it
+    /// would then mount the first one's harness state and caches, with the
+    /// settings, hooks and poisoned caches the first one's code may have left
+    /// there. Frozen here, so that a role's next run of the same mission finds
+    /// its own state again and resumes (SPEC 4.3). Absent from a state an
+    /// older `nunki` wrote, and chosen at its next launch
+    /// ([`MissionState::framing`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<String>,
 }
 
 /// The one field [`Store::save`] reads back from the file it replaces.
@@ -326,6 +341,15 @@ pub struct Stopped {
 }
 
 impl MissionState {
+    /// The value unique to this framing ([`MissionState::framing`]): the one
+    /// already frozen, or a new one, frozen now. The caller saves the state,
+    /// as every launch does after it.
+    pub fn framing(&mut self) -> String {
+        self.framing
+            .get_or_insert_with(crate::run::new_framing)
+            .clone()
+    }
+
     /// Record what a role concluded, replacing whatever it concluded before.
     ///
     /// Replacing, because a volet replays the whole chain: an `INTEGRATED`

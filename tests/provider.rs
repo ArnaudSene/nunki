@@ -73,6 +73,7 @@ fn integrating(id: &str, header: Header, with_run: bool) -> MissionState {
         pushed: None,
         updated_at: String::new(),
         revision: 0,
+        framing: None,
     }
 }
 

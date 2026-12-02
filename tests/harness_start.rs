@@ -403,8 +403,17 @@ fn every_profile_mounts_the_start_directory_read_only_outside_the_tree() {
 
     let engine = nunki::engine::fake::FakeEngine::default();
     for role in Role::ALL {
-        let plan =
-            nunki::run::plan(&project, &slot, "rust", &images, &paths, &header, role).unwrap();
+        let plan = nunki::run::plan(
+            &project,
+            &slot,
+            "rust",
+            &images,
+            &paths,
+            &header,
+            role,
+            &nunki::run::new_framing(),
+        )
+        .unwrap();
         assert_eq!(
             plan.start,
             Some((start.clone(), PathBuf::from(nunki::run::START_AT))),

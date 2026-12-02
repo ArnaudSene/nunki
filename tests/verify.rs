@@ -168,6 +168,7 @@ impl World {
                 pushed: None,
                 updated_at: String::new(),
                 revision: 0,
+                framing: None,
             })
             .unwrap();
         world
@@ -1138,6 +1139,7 @@ fn with_security_agent(lots: usize) -> World {
             pushed: None,
             updated_at: String::new(),
             revision: 0,
+            framing: None,
         })
         .unwrap();
     world
