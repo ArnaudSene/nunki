@@ -924,3 +924,42 @@ fn the_bases_tip_is_readable_after_a_handover_once_the_base_moved_on() {
         "on the base, later\n"
     );
 }
+
+/// The filesystem's booleans a rebuilt slot's configuration carries are the
+/// mirror's, as git wrote them for that filesystem, both `true` and `false`.
+/// The slot's own configuration says the opposite each time, and is never
+/// the one carried.
+#[test]
+fn the_handed_configuration_carries_the_mirrors_filesystem_booleans() {
+    for (value, opposite) in [("true", "false"), ("false", "true")] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let slot = mission_slot(&project);
+        let mirror = nunki::git::mirror_of(&slot.tree);
+        for key in ["core.ignorecase", "core.precomposeunicode"] {
+            let out = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&mirror)
+                .args(["config", key, value])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            ok(&slot.tree, &["config", key, opposite]);
+        }
+
+        hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+
+        for key in ["core.ignorecase", "core.precomposeunicode"] {
+            let carried = git(
+                &slot.tree,
+                &["config", "--file", ".git/config", "--get", key],
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&carried.stdout).trim(),
+                value,
+                "{key}: the mirror says {value}, the slot {opposite}"
+            );
+        }
+    }
+}

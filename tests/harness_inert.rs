@@ -97,6 +97,15 @@ fn live_a_configuration_planted_in_the_tree_never_reaches_the_harness() {
         )
         .unwrap();
     }
+    // The toolchain pinned, with the channel this repository names: a stack
+    // image is built for what the tree pins, and a launch refuses a tree
+    // that pins nothing (`Image(Unpinned … rust-toolchain.toml absent)`).
+    let channel = pinned_channel();
+    std::fs::write(
+        root.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel = \"{channel}\"\n"),
+    )
+    .unwrap();
     git(&root, &["add", "."]);
     git(
         &root,
@@ -266,8 +275,70 @@ fn live_a_configuration_planted_in_the_tree_never_reaches_the_harness() {
     }
     assert!(log.contains("STAND-IN DONE"), "{log}");
 
+    // The directory the harness starts in is read-only for the agent, as its
+    // container sees it: a file written, a link made or the rules' link
+    // moved there each fail, and the directory is as it was.
+    let in_agent = |script: &str| {
+        std::process::Command::new(&engine_bin)
+            .args(["exec", &handle.container, "sh", "-c", script])
+            .output()
+            .unwrap()
+    };
+    let listing = || in_agent("ls -lan /nunki/start");
+    let before = listing();
+    assert!(
+        before.status.success(),
+        "/nunki/start is not there: {before:?}"
+    );
+    for (what, script) in [
+        ("a file written", "touch /nunki/start/planted"),
+        (
+            "a link made",
+            "ln -s /work/tree/.claude /nunki/start/.claude",
+        ),
+        (
+            "the rules' link moved",
+            "mv /nunki/start/AGENTS.md /nunki/start/moved",
+        ),
+    ] {
+        let out = in_agent(script);
+        assert!(
+            !out.status.success(),
+            "{what} in /nunki/start succeeded: the agent can write where its harness starts"
+        );
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&listing().stdout),
+        String::from_utf8_lossy(&before.stdout),
+        "/nunki/start changed under the agent"
+    );
+
     engine.down(&profile, &compose_project, true).unwrap();
     let _ = nunki::slot::rm(&project, "one", true);
+}
+
+/// The toolchain channel this repository's `rust-toolchain.toml` names.
+fn pinned_channel() -> &'static str {
+    include_str!("../rust-toolchain.toml")
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel"))
+        .and_then(|rest| rest.split('"').nth(1))
+        .expect("this repository's rust-toolchain.toml names a channel")
+}
+
+/// The live test pins the channel this repository pins, read from its own
+/// file: a version, not a word left over from the line around it.
+#[test]
+fn the_live_test_pins_the_channel_this_repository_names() {
+    let channel = pinned_channel();
+    assert!(
+        include_str!("../rust-toolchain.toml").contains(&format!("channel = \"{channel}\"")),
+        "{channel}"
+    );
+    assert!(
+        channel.split('.').all(|part| part.parse::<u32>().is_ok()),
+        "{channel}"
+    );
 }
 
 fn git(at: &Path, args: &[&str]) -> String {

@@ -310,7 +310,7 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
     std::fs::create_dir_all(project.fragment("rust")).unwrap();
     std::fs::write(
         project.fragment("rust").join(nunki::project::WRITABLE_FILE),
-        "target\n",
+        "target\nmy_build-dir\n",
     )
     .unwrap();
     let slot = nunki::slot::Slot {
@@ -336,6 +336,12 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
     // reset still removes them.
     assert!(
         names.contains(&"nunki-one-security-target".to_string()),
+        "{names:?}"
+    );
+    // A path holding `_` and `-` keeps both, as the per-slot names spelled
+    // them: a reset that spelled it otherwise would leave that volume.
+    assert!(
+        names.contains(&"nunki-one-security-my_build-dir".to_string()),
         "{names:?}"
     );
     assert!(
