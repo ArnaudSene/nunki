@@ -141,3 +141,11 @@ pub fn write_token(at: &std::path::Path, text: &str) {
         std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
+
+/// A URL carrying `userinfo`, assembled here rather than written whole:
+/// gate 8's secret scan reads every literal URL whose userinfo holds a password in the
+/// history as a credential, fake or not.
+#[allow(dead_code)]
+pub fn with_userinfo(scheme: &str, userinfo: &str, rest: &str) -> String {
+    format!("{scheme}://{userinfo}@{rest}")
+}

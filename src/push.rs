@@ -59,7 +59,9 @@ pub enum PushError {
     #[error("{0}. Nothing was fetched and nothing was pushed")]
     TokenRefused(String),
     /// The remote is not on GitHub (SPEC 4.2, `nunki push`): the project's
-    /// token is a GitHub token, and nothing else may carry the push.
+    /// token is a GitHub token, and nothing else may carry the push. Holds
+    /// the remote as [`crate::forge::remote::shown`] prints it: without the
+    /// userinfo of a URL, which can be the human's credential.
     #[error(
         "the remote `{REMOTE}` is {0}, on a forge nunki has no adapter for: nunki pushes only \
          to the GitHub repository a remote names, over HTTPS, with the project's token — \
@@ -483,7 +485,7 @@ pub fn push_to(
     // project's token could push to.
     let remote = remote_url(project)?;
     let Some((forge, repo)) = crate::forge::of_remote_at(&remote, &at.api) else {
-        return Err(PushError::NotOnGitHub(remote.trim().to_string()));
+        return Err(PushError::NotOnGitHub(crate::forge::remote::shown(&remote)));
     };
     let pushed_to = crate::forge::git::url(&at.git, &repo)?;
 

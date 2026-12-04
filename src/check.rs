@@ -1021,7 +1021,7 @@ pub fn forge_protection(project: &Project, api: &str, report: &mut Report) {
             format!(
                 "the remote is on a forge nunki has no adapter for ({}): GitHub is the one it \
                  can ask",
-                remote.trim()
+                crate::forge::remote::shown(&remote)
             ),
         );
     };

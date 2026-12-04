@@ -44,6 +44,7 @@
 
 pub mod git;
 pub mod github;
+pub mod remote;
 
 use std::path::{Path, PathBuf};
 

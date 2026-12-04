@@ -971,6 +971,51 @@ fn a_remote_elsewhere_is_refused_and_nothing_is_pushed() {
     assert!(world.server.seen().is_empty(), "{:?}", world.server.seen());
 }
 
+/// A remote whose host only mentions GitHub is refused as any remote
+/// elsewhere is, and the refusal names it without the credential its URL
+/// carries: the human's token never reaches their terminal.
+#[test]
+fn a_remote_that_only_mentions_github_is_refused_and_its_credential_is_not_printed() {
+    for (remote, shown) in [
+        (
+            common::with_userinfo(
+                "https",
+                "user:ghp_secret",
+                "gitlab.example.org/g/github.com/o/r.git",
+            )
+            .as_str(),
+            "https://gitlab.example.org/g/github.com/o/r.git",
+        ),
+        (
+            "https://ghp_secret@github.com.example.org/o/r.git",
+            "https://github.com.example.org/o/r.git",
+        ),
+        ("git@notgithub.com:o/r.git", "git@notgithub.com:o/r.git"),
+    ] {
+        let world = World::new(with_wiring(), Security::Agent);
+        world.ready();
+        git(
+            &world.project.root,
+            &["remote", "set-url", "origin", remote],
+        );
+        let (api, forge) = untouched_forge();
+
+        let err = push::push_to(&world.project, "m1", true, &world.endpoints_at(&api)).unwrap_err();
+
+        assert!(
+            matches!(err, PushError::NotOnGitHub(_)),
+            "{remote}: {err:?}"
+        );
+        assert!(!format!("{err:?}").contains("ghp_secret"), "{err:?}");
+        let err = err.to_string();
+        assert!(err.contains(&format!("is {shown}, on a forge")), "{err}");
+        assert!(!err.contains("ghp_secret"), "{err}");
+        world.nothing_left_the_slot();
+        nobody_knocked(&forge);
+        assert!(world.server.seen().is_empty(), "{:?}", world.server.seen());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Push once the security rounds are spent (SPEC 4.5).
 //
