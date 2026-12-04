@@ -216,9 +216,12 @@ pub trait Engine: Send + Sync {
     fn containers(&self, project: &str) -> Result<Vec<Container>, EngineError>;
 
     /// The containers of the Compose project `project` that are up —
-    /// running, paused or restarting, never one that has exited — and the
-    /// host paths each mounts writable. Whether one of them can write a
-    /// given tree is the caller's to decide; this only reports.
+    /// running, paused or restarting, never one that has exited — and, for
+    /// each, every mount it holds: where the mount lands **in the
+    /// container** ([`Mounted::destination`]) and whether the container can
+    /// write it. The host path a mount comes from is not read ([`Mounted`]
+    /// says why). Whether one of them can write a given tree is the
+    /// caller's to decide; this only reports.
     fn writers(&self, project: &str) -> Result<Vec<Writer>, EngineError>;
 
     /// The command line a human runs to stop `container` and keep it, as

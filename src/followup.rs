@@ -71,8 +71,10 @@ pub fn lifted(
             "## {date} — {who} lifted a security finding on {short}\n\n\
              **Finding:** {finding}\n\n\
              **Accepted because:** {why}\n\n\
-             `VERDICT.json` stays `FINDINGS`. This file and `nunki`'s state are what\n\
-             record that a human lifted it, and `nunki push` reads it there.\n",
+             This lift is what lets the mission go on. `VERDICT.json` is never\n\
+             rewritten, so it still reads what the agent found; that is the record,\n\
+             not a blocker. This file and `nunki`'s state record that a human lifted\n\
+             the finding, and `nunki push` reads it there.\n",
             date = today(),
             short = short(head),
         ),
@@ -142,9 +144,11 @@ pub fn lifted_by_nunki(file: &Path, findings: &[String], head: &str) -> Result<(
              Every finding the security agent ranked is LOW or INFO, so nunki\n\
              accepted them itself, with the agent's own reasons:\n\n\
              {listed}\n\n\
-             `VERDICT.json` stays `FINDINGS`. This lift obeys the rules of a\n\
-             human's: it is worth this commit, and a later `FINDINGS` is not\n\
-             covered by it. `nunki mission iterate` still sends the mission back.\n",
+             This lift is what lets the mission go on. `VERDICT.json` is never\n\
+             rewritten, so it still reads what the agent found; that is the record,\n\
+             not a blocker. The lift obeys the rules of a human's: it is worth this\n\
+             commit, and a later `FINDINGS` is not covered by it. `nunki mission\n\
+             iterate` still sends the mission back.\n",
             date = today(),
             short = short(head),
         ),
