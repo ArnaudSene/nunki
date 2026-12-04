@@ -1536,3 +1536,50 @@ fn a_slot_reset_or_removed_forgets_which_engine_it_was_lifted_on() {
     rm(&project, "one", false).unwrap();
     assert_eq!(recorded(), 0);
 }
+
+/// An engine answering through an address that may not be pinned — a
+/// `tcp://` `DOCKER_HOST` — lifts the slot where it points, as before this
+/// mission, records nothing, and the launch is told why, once. A slot whose
+/// engine is recorded is not said to be unpinned.
+#[test]
+fn a_slot_lifted_through_an_address_that_may_not_be_pinned_is_not_pinned_and_says_why() {
+    use nunki::engine::fake::{Call, FakeEngine};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = repository(dir.path());
+    let compose = compose_project(&project);
+    let why = "the docker CLI answers through tcp://10.0.0.2:2376, from DOCKER_HOST";
+    let machine = std::sync::Arc::new(FakeEngine::default().unpinned(why));
+    let engine = nunki::engine::routed::for_project(&project, machine.clone());
+
+    engine
+        .up(std::path::Path::new("/nowhere/profile.yml"), &compose)
+        .unwrap();
+    assert_eq!(machine.calls(), [Call::Up(compose.clone())]);
+    assert!(
+        !nunki::engine::routed::records(&project)
+            .join(&compose)
+            .exists()
+    );
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, &compose, engine.as_ref()).as_deref(),
+        Some(why)
+    );
+
+    let records = nunki::engine::routed::records(&project);
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(
+        records.join(&compose),
+        "context:orbstack@unix:///orb.sock\n",
+    )
+    .unwrap();
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, &compose, engine.as_ref()),
+        None
+    );
+    let pinnable = FakeEngine::default().answering_at("context:orbstack@unix:///orb.sock");
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, "nunki-other", &pinnable),
+        None
+    );
+}

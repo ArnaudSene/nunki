@@ -32,7 +32,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Container, Dialect, Engine, EngineError, ExecOutput, Liveness, ProjectVolume, Writer};
+use super::{
+    Container, Dialect, Endpoint, Engine, EngineError, ExecOutput, Liveness, ProjectVolume, Writer,
+};
 use crate::harness::spawn::CommandSpec;
 use crate::project::Project;
 
@@ -54,6 +56,22 @@ pub fn for_project(project: &Project, engine: Arc<dyn Engine>) -> Arc<dyn Engine
 /// resolves the engine anew. Nothing to forget is not an error.
 pub fn forget(project: &Project, compose: &str) -> Result<(), EngineError> {
     forget_in(&records(project), compose)
+}
+
+/// Why the Compose project `compose` is not pinned, when it was lifted
+/// unrecorded because `engine` answers where it may not be pinned
+/// ([`Endpoint::Unpinned`]): what a launch says, once. `None` when it is
+/// pinned, when the engine has no endpoint at all, and when the question
+/// could not be put — the lift itself says that.
+pub fn unpinned(project: &Project, compose: &str, engine: &dyn Engine) -> Option<String> {
+    let file = record_path(&records(project), compose).ok()?;
+    if file.exists() {
+        return None;
+    }
+    match engine.endpoint() {
+        Ok(Endpoint::Unpinned(why)) => Some(why),
+        _ => None,
+    }
 }
 
 fn forget_in(dir: &Path, compose: &str) -> Result<(), EngineError> {
@@ -139,7 +157,9 @@ impl Routed {
 
     /// The engine `compose` is lifted on, and its endpoint: the recorded
     /// one, or the one the machine points at now, recorded first. An engine
-    /// with no endpoint lifts unrecorded, as it always did. One that cannot
+    /// with no endpoint lifts unrecorded, as it always did, and so does one
+    /// whose endpoint may not be pinned ([`Endpoint::Unpinned`]): the launch
+    /// says so ([`unpinned`]). One that cannot
     /// say where it answers lifts nothing: a slot lifted somewhere nobody
     /// recorded is the one a later call looks for in the wrong place.
     fn lifting(&self, compose: &str) -> Result<(Arc<dyn Engine>, Option<String>), EngineError> {
@@ -147,8 +167,9 @@ impl Routed {
             let engine = self.inner.at(&endpoint).map_err(|e| named(e, &endpoint))?;
             return Ok((engine, Some(endpoint)));
         }
-        let Some(endpoint) = self.inner.endpoint()? else {
-            return Ok((self.inner.clone(), None));
+        let endpoint = match self.inner.endpoint()? {
+            Endpoint::At(endpoint) => endpoint,
+            Endpoint::Unpinned(_) | Endpoint::Nowhere => return Ok((self.inner.clone(), None)),
         };
         let file = record_path(&self.dir, compose)?;
         std::fs::create_dir_all(&self.dir).map_err(|e| {
@@ -309,7 +330,7 @@ impl Engine for Routed {
         })
     }
 
-    fn endpoint(&self) -> Result<Option<String>, EngineError> {
+    fn endpoint(&self) -> Result<Endpoint, EngineError> {
         self.inner.endpoint()
     }
 

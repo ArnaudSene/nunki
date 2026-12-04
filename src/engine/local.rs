@@ -144,8 +144,8 @@ impl Engine for LocalEngine {
 
     /// The local engine runs processes on this machine: there is nowhere
     /// else to send them, and nothing to record.
-    fn endpoint(&self) -> Result<Option<String>, EngineError> {
-        Ok(None)
+    fn endpoint(&self) -> Result<super::Endpoint, EngineError> {
+        Ok(super::Endpoint::Nowhere)
     }
 
     fn at(&self, _endpoint: &str) -> Result<std::sync::Arc<dyn Engine>, EngineError> {

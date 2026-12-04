@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::{
-    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, ProjectVolume, Writer,
+    Container, Dialect, Endpoint, Engine, EngineError, ExecOutput, Liveness, Netns, ProjectVolume,
+    Writer,
 };
 
 /// What was asked of the engine, in order, for a test to assert on.
@@ -46,6 +47,8 @@ pub struct FakeEngine {
     exec_when: Mutex<Vec<(String, ExecOutput)>>,
     fail_up: Mutex<Option<String>>,
     fail_stop: Mutex<Option<String>>,
+    /// Why `pause`, `unpause` and `kill` fail, when they do.
+    fail_gestures: Mutex<Option<String>>,
     /// A file `stop` writes before it answers, and what it writes: a process
     /// still running in a container being removed, writing a file it mounts.
     write_on_stop: Mutex<Option<(PathBuf, String)>>,
@@ -68,7 +71,7 @@ pub struct FakeEngine {
     writers: Mutex<Result<Vec<Scoped>, String>>,
     /// What [`Engine::endpoint`] answers: where this engine says it answers
     /// now, `None` for no such notion, or why it could not say.
-    endpoint: Mutex<Result<Option<String>, String>>,
+    endpoint: Mutex<Result<Endpoint, String>>,
     /// The engines [`Engine::at`] hands out, by endpoint: one an endpoint
     /// not listed here is refused.
     pinned: Mutex<BTreeMap<String, Arc<dyn Engine>>>,
@@ -95,6 +98,7 @@ impl Default for FakeEngine {
             exec_when: Mutex::new(Vec::new()),
             fail_up: Mutex::new(None),
             fail_stop: Mutex::new(None),
+            fail_gestures: Mutex::new(None),
             write_on_stop: Mutex::new(None),
             lifted: Mutex::new(Vec::new()),
             volumes: Mutex::new(Default::default()),
@@ -103,7 +107,7 @@ impl Default for FakeEngine {
             unanswered: Mutex::new(Default::default()),
             made_on_up: Mutex::new(Vec::new()),
             writers: Mutex::new(Ok(Vec::new())),
-            endpoint: Mutex::new(Ok(None)),
+            endpoint: Mutex::new(Ok(Endpoint::Nowhere)),
             pinned: Mutex::new(BTreeMap::new()),
         }
     }
@@ -121,7 +125,16 @@ impl FakeEngine {
     /// CLI's current context does under a running mission. `None`: no
     /// endpoint at all.
     pub fn now_at(&self, endpoint: Option<&str>) {
-        *self.endpoint.lock().unwrap() = Ok(endpoint.map(str::to_string));
+        *self.endpoint.lock().unwrap() = Ok(match endpoint {
+            Some(at) => Endpoint::At(at.to_string()),
+            None => Endpoint::Nowhere,
+        });
+    }
+
+    /// [`Engine::endpoint`] answers, but may not be pinned, saying `why`.
+    pub fn unpinned(self, why: &str) -> Self {
+        *self.endpoint.lock().unwrap() = Ok(Endpoint::Unpinned(why.to_string()));
+        self
     }
 
     /// [`Engine::endpoint`] fails, saying `why`.
@@ -290,6 +303,25 @@ impl FakeEngine {
         self
     }
 
+    /// Make `pause`, `unpause` and `kill` fail, saying `why`.
+    pub fn failing_gestures(self, why: &str) -> Self {
+        *self.fail_gestures.lock().unwrap() = Some(why.to_string());
+        self
+    }
+
+    /// What a gesture answers: `why` it failed, or nothing.
+    fn gesture(&self, verb: &'static str) -> Result<(), EngineError> {
+        match self.fail_gestures.lock().unwrap().clone() {
+            Some(stderr) => Err(EngineError::Command {
+                verb,
+                status: "1".to_string(),
+                stderr,
+                at: String::new(),
+            }),
+            None => Ok(()),
+        }
+    }
+
     pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
@@ -308,7 +340,7 @@ impl Engine for FakeEngine {
         &self.dialect
     }
 
-    fn endpoint(&self) -> Result<Option<String>, EngineError> {
+    fn endpoint(&self) -> Result<Endpoint, EngineError> {
         self.endpoint
             .lock()
             .unwrap()
@@ -350,7 +382,7 @@ impl Engine for FakeEngine {
             project.to_string(),
             services.iter().map(|s| s.to_string()).collect(),
         ));
-        Ok(())
+        self.gesture("pause")
     }
 
     fn unpause(&self, _file: &Path, project: &str, services: &[&str]) -> Result<(), EngineError> {
@@ -358,7 +390,7 @@ impl Engine for FakeEngine {
             project.to_string(),
             services.iter().map(|s| s.to_string()).collect(),
         ));
-        Ok(())
+        self.gesture("unpause")
     }
 
     fn kill(&self, _file: &Path, project: &str, services: &[&str]) -> Result<(), EngineError> {
@@ -366,7 +398,7 @@ impl Engine for FakeEngine {
             project.to_string(),
             services.iter().map(|s| s.to_string()).collect(),
         ));
-        Ok(())
+        self.gesture("kill")
     }
 
     fn stop(&self, _file: &Path, project: &str, services: &[&str]) -> Result<(), EngineError> {

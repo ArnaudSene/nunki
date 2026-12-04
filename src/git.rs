@@ -1819,22 +1819,32 @@ pub fn unplant_objects(tree: &Path) -> Result<Vec<PathBuf>, GitError> {
         Ok(fd) => fd,
         Err(_) => return Ok(removed),
     };
-    let mut stack = vec![(objects_fd, objects)];
-    while let Some((fd, dir)) = stack.pop() {
+    drop((top, git_fd));
+    // Each directory waits by its components under `objects`, never by an
+    // open descriptor: an agent can plant directories by the thousand, and
+    // a descriptor held for each would fail the walk on the process's
+    // limit, the recovery with it. One is reopened when its turn comes,
+    // component by component, each parent closed once its child is open,
+    // so at most three are open at once: `objects`, one directory, and its
+    // child on the way down.
+    let mut stack: Vec<Vec<std::ffi::OsString>> = vec![Vec::new()];
+    while let Some(components) = stack.pop() {
+        let dir = components.iter().fold(objects.clone(), |p, c| p.join(c));
+        let fd = at::open_under(&objects_fd, &components).map_err(io(&dir))?;
         let entries = std::fs::read_dir(&dir).map_err(io(&dir))?;
         for entry in entries {
             let name = entry.map_err(io(&dir))?.file_name();
             let path = dir.join(&name);
-            let name = Path::new(&name);
-            match at::kind(fd.as_raw_fd(), name).map_err(io(&path))? {
+            match at::kind(fd.as_raw_fd(), Path::new(&name)).map_err(io(&path))? {
                 // Not in this directory: the listing came through another.
                 None | Some(at::Kind::File) => {}
                 Some(at::Kind::Dir) => {
-                    let sub = at::open_dir(fd.as_raw_fd(), name).map_err(io(&path))?;
-                    stack.push((sub, path));
+                    let mut below = components.clone();
+                    below.push(name);
+                    stack.push(below);
                 }
                 Some(at::Kind::Other) => {
-                    at::unlink(fd.as_raw_fd(), name).map_err(io(&path))?;
+                    at::unlink(fd.as_raw_fd(), Path::new(&name)).map_err(io(&path))?;
                     removed.push(path);
                 }
             }
@@ -1868,6 +1878,18 @@ mod at {
     fn c(name: &Path) -> io::Result<CString> {
         CString::new(name.as_os_str().as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name holding a NUL"))
+    }
+
+    /// The directory reached from `from` by `components`, each opened
+    /// without following a link and relative to the one before, which is
+    /// closed as soon as the next is open. No components: `from` again.
+    pub fn open_under(from: &OwnedFd, components: &[std::ffi::OsString]) -> io::Result<OwnedFd> {
+        use std::os::fd::AsRawFd;
+        let mut here = from.try_clone()?;
+        for component in components {
+            here = open_dir(here.as_raw_fd(), Path::new(component))?;
+        }
+        Ok(here)
     }
 
     /// The directory `name` under `at`, opened without following a link.
@@ -2990,5 +3012,57 @@ mod tests {
             plain_object_store(&objects),
             Err(Refusal::Shaped(_))
         ));
+    }
+
+    /// What `unplant_objects` opens, it opens as a directory and as itself:
+    /// a link is refused rather than followed (`O_NOFOLLOW`), a file is
+    /// refused rather than read (`O_DIRECTORY`), and the descriptor is never
+    /// handed to a process nunki starts (`O_CLOEXEC`).
+    #[test]
+    fn a_directory_is_opened_only_as_itself_and_never_handed_to_a_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+
+        let opened = at::open_dir(libc::AT_FDCWD, &real).unwrap();
+        use std::os::fd::AsRawFd;
+        // SAFETY: `opened` is a descriptor this test holds open.
+        let flags = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "inherited by a child");
+
+        // Refused, not followed: ELOOP, or ENOTDIR where the kernel reads
+        // `O_DIRECTORY` on the link itself first (Linux). Followed, it
+        // would open `real`.
+        let err = at::open_dir(libc::AT_FDCWD, &link).unwrap_err();
+        assert!(
+            [Some(libc::ELOOP), Some(libc::ENOTDIR)].contains(&err.raw_os_error()),
+            "{err}"
+        );
+        let err = at::open_dir(libc::AT_FDCWD, &file).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOTDIR), "{err}");
+    }
+
+    /// An entry that is not there is no entry, not an error: the walk reads
+    /// names by path, and a name a swapped directory listed is skipped. And
+    /// a link is said to be a link, never what it points at.
+    #[test]
+    fn an_entry_that_is_not_there_is_none_and_a_link_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("file"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("link")).unwrap();
+        let fd = at::open_dir(libc::AT_FDCWD, dir.path()).unwrap();
+        use std::os::fd::AsRawFd;
+        let kind = |name: &str| at::kind(fd.as_raw_fd(), Path::new(name)).unwrap();
+
+        assert!(kind("missing").is_none());
+        assert!(matches!(kind("sub"), Some(at::Kind::Dir)));
+        assert!(matches!(kind("file"), Some(at::Kind::File)));
+        assert!(matches!(kind("link"), Some(at::Kind::Other)));
     }
 }

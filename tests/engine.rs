@@ -1890,94 +1890,276 @@ fn a_project_a_live_test_lifts_is_taken_down_when_the_test_panics() {
     assert_eq!(downs, 1);
 }
 
-/// Pinned to an endpoint, the Docker adapter sends every command there,
-/// whatever the docker CLI's context says: Compose through the environment
-/// (`DOCKER_HOST`, and `DOCKER_CONTEXT=default` so that a context the
-/// caller set does not win), the engine's own CLI through `--host`, which
-/// a human reading a command nunki names sees. A failure names the
-/// endpoint. Unpinned, nothing of this is added.
-#[test]
-fn a_pinned_docker_sends_every_command_to_its_endpoint_and_names_it_when_it_fails() {
-    const ORB: &str = "unix:///Users/me/.orbstack/run/docker.sock";
-    let (docker, cli) = recorded(vec![
-        ok(),
-        saying(
-            1,
-            "",
-            "Cannot connect to the Docker daemon. Is the docker daemon running?",
-        ),
-    ]);
-    let pinned = docker.at(ORB).unwrap();
+/// Every argument and environment variable a command carries, as one list
+/// a test can search.
+fn words(spec: &CommandSpec) -> Vec<String> {
+    let mut all = vec![spec.program.clone()];
+    all.extend(spec.args.iter().cloned());
+    all.extend(spec.env.iter().map(|(k, v)| format!("{k}={v}")));
+    all
+}
 
+/// A TLS context is pinned by its **name**: its CA and client certificate
+/// live in the context, and an address stripped of them would be plain,
+/// unauthenticated HTTP. The docker CLI gets `--context <name>`, Compose
+/// `DOCKER_CONTEXT=<name>`, and `DOCKER_HOST` is removed from both, so
+/// nothing rests on the CLI's precedence. Never `--host tcp://…`. A failure
+/// names the context and its host.
+#[test]
+fn a_tls_context_is_pinned_by_its_name_and_never_turned_into_an_address() {
+    const TLS: &str = "tcp://10.0.0.2:2376";
+    let (docker, cli) = recorded(vec![
+        saying(0, "remote-tls\n", ""),
+        saying(0, &format!("{TLS}\n"), ""),
+    ]);
+    let endpoint = docker.endpoint().unwrap();
+    assert_eq!(
+        endpoint,
+        nunki::engine::Endpoint::At(format!("context:remote-tls@{TLS}"))
+    );
+    assert_eq!(
+        cli.lines(),
+        [
+            "docker context show".to_string(),
+            "docker context inspect remote-tls --format {{.Endpoints.docker.Host}}".to_string()
+        ]
+    );
+
+    let (docker, cli) = recorded(vec![ok(), saying(1, "", "error during connect")]);
+    let pinned = docker.at(&format!("context:remote-tls@{TLS}")).unwrap();
     pinned.up(&file(), "nunki-demo").unwrap();
     let err = pinned.containers("nunki-demo").unwrap_err().to_string();
-
     let seen = cli.seen.lock().unwrap().clone();
-    assert_eq!(seen[0].args[..2], ["compose", "-p"], "{:?}", seen[0]);
+    assert_eq!(seen[0].program, "env");
     assert_eq!(
-        seen[0].env.get("DOCKER_HOST").map(String::as_str),
-        Some(ORB)
+        seen[0].args[..6],
+        [
+            "-u",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT=remote-tls",
+            "docker",
+            "compose",
+            "-p"
+        ],
+        "{:?}",
+        seen[0]
     );
+    assert_eq!(seen[1].program, "env");
     assert_eq!(
-        seen[0].env.get("DOCKER_CONTEXT").map(String::as_str),
-        Some("default")
+        seen[1].args[..6],
+        [
+            "-u",
+            "DOCKER_HOST",
+            "docker",
+            "--context",
+            "remote-tls",
+            "ps"
+        ],
+        "{:?}",
+        seen[1]
     );
-    assert_eq!(seen[1].args[..3], ["--host", ORB, "ps"], "{:?}", seen[1]);
-    assert!(err.contains(&format!("on the engine at {ORB}")), "{err}");
+    let run = pinned.detached_command(&file(), "nunki-demo", "agent", &[], &["true".into()]);
+    for spec in [&seen[0], &seen[1], &run] {
+        let said = words(spec);
+        assert!(
+            !said.iter().any(|w| w == "--host" || w.contains(TLS)),
+            "{said:?}"
+        );
+        assert!(!spec.env.contains_key("DOCKER_HOST"), "{spec:?}");
+    }
+    assert!(
+        err.contains(&format!("on the engine at context remote-tls ({TLS})")),
+        "{err}"
+    );
     assert_eq!(
         pinned.stopping("nunki-demo", "c1").display(),
-        format!("docker --host {ORB} stop c1")
+        "env -u DOCKER_HOST docker --context remote-tls stop c1"
     );
     assert_eq!(
         pinned.removal("nunki-demo", "c1").display(),
-        format!("docker --host {ORB} rm c1")
+        "env -u DOCKER_HOST docker --context remote-tls rm c1"
     );
-    let run = pinned.detached_command(&file(), "nunki-demo", "agent", &[], &["true".into()]);
-    assert_eq!(run.env.get("DOCKER_HOST").map(String::as_str), Some(ORB));
+    assert_eq!(
+        pinned.endpoint().unwrap(),
+        nunki::engine::Endpoint::At(format!("context:remote-tls@{TLS}"))
+    );
+    assert_eq!(
+        cli.seen.lock().unwrap().len(),
+        2,
+        "a pinned endpoint is not asked"
+    );
 
+    // Unpinned, nothing of this is added.
     let (docker, cli) = recorded(vec![ok(), saying(1, "", "no")]);
     docker.up(&file(), "nunki-demo").unwrap();
     let err = docker.containers("nunki-demo").unwrap_err().to_string();
     let seen = cli.seen.lock().unwrap().clone();
+    assert_eq!(seen[0].program, "docker");
     assert!(seen[0].env.is_empty(), "{:?}", seen[0]);
     assert_eq!(seen[1].args[0], "ps", "{:?}", seen[1]);
     assert!(!err.contains("on the engine at"), "{err}");
 }
 
-/// The endpoint an unpinned adapter answers on is the one the docker CLI
-/// resolves now, asked of the CLI itself; an answer that names no single
-/// endpoint is an error, not a guess. A pinned adapter answers with its
-/// own, asking nothing.
+/// Through `DOCKER_HOST` — the default context — an address is pinned only
+/// when its security travels with it: a socket, or ssh. A `tcp://` one is
+/// not pinned, and says why; nothing records it, and nothing pinned to one
+/// is ever made, even from a record written by hand. An answer naming no
+/// single context or address is an error, not a guess.
 #[test]
-fn the_docker_endpoint_is_the_one_the_cli_resolves_now() {
-    let (docker, cli) = recorded(vec![saying(0, "unix:///var/run/docker.sock\n", "")]);
-    assert_eq!(
-        docker.endpoint().unwrap().as_deref(),
-        Some("unix:///var/run/docker.sock")
-    );
-    assert_eq!(
-        cli.lines(),
-        ["docker context inspect --format {{.Endpoints.docker.Host}}"]
-    );
-
-    for answer in [
-        saying(0, "\n", ""),
-        saying(0, "a b\n", ""),
-        saying(1, "", "no context"),
+fn docker_host_is_pinned_only_when_its_address_carries_its_own_security() {
+    for host in [
+        "unix:///var/run/docker.sock",
+        "npipe:////./pipe/docker_engine",
+        "ssh://me@builder",
     ] {
-        let (docker, _) = recorded(vec![answer]);
-        assert!(docker.endpoint().is_err());
+        let (docker, _) = recorded(vec![
+            saying(0, "default\n", ""),
+            saying(0, &format!("{host}\n"), ""),
+        ]);
+        assert_eq!(
+            docker.endpoint().unwrap(),
+            nunki::engine::Endpoint::At(format!("host:{host}")),
+            "{host}"
+        );
+        let (docker, cli) = recorded(vec![ok(), ok()]);
+        let pinned = docker.at(&format!("host:{host}")).unwrap();
+        pinned.up(&file(), "nunki-demo").unwrap();
+        pinned.containers("nunki-demo").unwrap();
+        let seen = cli.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen[0].env.get("DOCKER_HOST").map(String::as_str),
+            Some(host)
+        );
+        assert_eq!(
+            seen[0].env.get("DOCKER_CONTEXT").map(String::as_str),
+            Some("default")
+        );
+        assert_eq!(seen[1].args[..3], ["--host", host, "ps"], "{:?}", seen[1]);
     }
 
-    let (docker, cli) = recorded(Vec::new());
-    let pinned = docker.at("tcp://10.0.0.2:2376").unwrap();
-    assert_eq!(
-        pinned.endpoint().unwrap().as_deref(),
-        Some("tcp://10.0.0.2:2376")
-    );
-    assert!(cli.lines().is_empty());
+    let (docker, _) = recorded(vec![
+        saying(0, "default\n", ""),
+        saying(0, "tcp://10.0.0.2:2376\n", ""),
+    ]);
+    match docker.endpoint().unwrap() {
+        nunki::engine::Endpoint::Unpinned(why) => {
+            assert!(why.contains("tcp://10.0.0.2:2376"), "{why}");
+            assert!(why.contains("DOCKER_HOST"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let (docker, _) = recorded(Vec::new());
+    for written in [
+        "host:tcp://10.0.0.2:2376",
+        "host:http://x",
+        "context:orbstack",
+        "context:@unix:///x",
+        "context:-x@unix:///x",
+        "context:a b@unix:///x",
+        "context:orbstack@",
+        "unix:///var/run/docker.sock",
+    ] {
+        assert!(docker.at(written).is_err(), "{written}");
+    }
+
+    for answers in [
+        vec![saying(0, "\n", "")],
+        vec![saying(0, "a b\n", "")],
+        vec![saying(0, "--x\n", "")],
+        vec![saying(1, "", "no context")],
+        vec![saying(0, "orbstack\n", ""), saying(0, "\n", "")],
+        vec![saying(0, "orbstack\n", ""), saying(1, "", "gone")],
+    ] {
+        let (docker, _) = recorded(answers);
+        assert!(docker.endpoint().is_err());
+    }
 }
 
+/// Pinned to a context, a container the engine says it does not know is
+/// declared gone only once the context still resolves to the host it
+/// resolved to at the lift. A context re-pointed since, or removed, is
+/// another engine, or none: the answer is "I do not know", naming the
+/// context and both hosts.
+#[test]
+fn a_context_that_now_resolves_elsewhere_makes_a_missing_container_unknown_not_gone() {
+    const AT: &str = "context:orbstack@unix:///orb.sock";
+    let unknown = || saying(1, "", "Error: No such object: c1");
+    let none_listed = || saying(0, "", "");
+
+    let (docker, cli) = recorded(vec![
+        unknown(),
+        none_listed(),
+        saying(0, "unix:///orb.sock\n", ""),
+    ]);
+    assert_eq!(
+        docker.at(AT).unwrap().liveness("nunki-demo", "c1").unwrap(),
+        Liveness::Gone
+    );
+    assert_eq!(
+        cli.lines()[2],
+        "env -u DOCKER_HOST docker --context orbstack context inspect orbstack --format \
+         {{.Endpoints.docker.Host}}"
+    );
+
+    let (docker, _) = recorded(vec![
+        unknown(),
+        none_listed(),
+        saying(0, "unix:///desktop.sock\n", ""),
+    ]);
+    let err = docker
+        .at(AT)
+        .unwrap()
+        .liveness("nunki-demo", "c1")
+        .unwrap_err()
+        .to_string();
+    for named in [
+        "context orbstack",
+        "unix:///orb.sock",
+        "unix:///desktop.sock",
+    ] {
+        assert!(err.contains(named), "{named}: {err}");
+    }
+
+    let (docker, _) = recorded(vec![
+        unknown(),
+        none_listed(),
+        saying(1, "", "context \"orbstack\" does not exist"),
+    ]);
+    let err = docker
+        .at(AT)
+        .unwrap()
+        .liveness("nunki-demo", "c1")
+        .unwrap_err()
+        .to_string();
+    for named in ["context orbstack", "unix:///orb.sock", "does not exist"] {
+        assert!(err.contains(named), "{named}: {err}");
+    }
+
+    // Through the check `verify` makes: unknown, never vanished.
+    let (docker, _) = recorded(vec![
+        unknown(),
+        none_listed(),
+        saying(0, "unix:///desktop.sock\n", ""),
+    ]);
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        docker.at(AT).unwrap(),
+        file(),
+        "nunki-demo",
+        nunki::compose::AGENT_SERVICE,
+    );
+    use nunki::harness::spawn::{Presence, Spawned, Spawner};
+    match spawner
+        .alive(&Spawned {
+            pid: Some(41),
+            container: "c1".into(),
+        })
+        .unwrap()
+    {
+        Presence::Unknown(why) => assert!(why.contains("unix:///desktop.sock"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
 const ORB: &str = "unix:///orbstack.sock";
 const DESKTOP: &str = "unix:///desktop.sock";
 
@@ -2216,10 +2398,11 @@ fn a_slot_nunki_cannot_place_is_never_sent_to_the_current_engine() {
     assert!(!records.join("nunki-s-new").exists());
 }
 
-/// The incident of 2026-12-03, on a real engine: a slot lifted on the engine
-/// the docker CLI pointed at is still found alive once `DOCKER_HOST` and
-/// `DOCKER_CONTEXT` point somewhere that does not exist, because every
-/// call goes to the endpoint recorded at the lift. And when that recorded
+/// The incident of 2026-12-03, on a real engine: a slot lifted under a named
+/// context (`orbstack`) is still found alive once `DOCKER_HOST` and
+/// `DOCKER_CONTEXT` both point somewhere that does not exist, because every
+/// call goes by the context name recorded at the lift, `DOCKER_HOST`
+/// removed from its environment. And when that recorded
 /// endpoint itself does not answer, the answer is "I do not know", naming
 /// it — never "gone".
 ///
@@ -2248,11 +2431,15 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
 
     let records = dir.path().join("engines");
     let docker: std::sync::Arc<dyn Engine> = std::sync::Arc::new(Docker::real());
-    let endpoint = docker
-        .endpoint()
-        .unwrap()
-        .expect("the docker CLI names an endpoint");
+    let endpoint = match docker.endpoint().unwrap() {
+        nunki::engine::Endpoint::At(endpoint) => endpoint,
+        other => panic!("{other:?}: play this test with a named context current (`orbstack`)"),
+    };
     println!("lifted on {endpoint}");
+    assert!(
+        endpoint.starts_with("context:"),
+        "{endpoint}: pinned by a context name, which is what this test proves"
+    );
     let lifted_on = docker.at(&endpoint).unwrap();
     let _ = lifted_on.down(&file, &project, true);
     let down = common::taken_down(lifted_on.clone(), &[&file], &project);
@@ -2282,7 +2469,8 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
         nunki::compose::AGENT_SERVICE,
     );
 
-    // The machine's configuration moves to engines that do not exist.
+    // The machine's configuration moves, both ways at once, to engines that
+    // do not exist.
     let before: Vec<(&str, Option<String>)> = ["DOCKER_HOST", "DOCKER_CONTEXT"]
         .iter()
         .map(|k| (*k, std::env::var(k).ok()))
@@ -2297,36 +2485,109 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
             }
         }
     };
-    for (key, value) in [
-        ("DOCKER_HOST", "unix:///nowhere/docker.sock"),
-        ("DOCKER_CONTEXT", "nunki-no-such-context"),
-    ] {
-        set(key, Some(value));
-        // Unrouted, the docker CLI goes where it is told and cannot answer.
-        assert!(
-            docker.liveness(&project, &agent).is_err(),
-            "{key} did not move the docker CLI, and this test proves nothing"
-        );
-        assert_eq!(
-            engine.liveness(&project, &agent).unwrap(),
-            Liveness::Running,
-            "with {key} moved"
-        );
-        assert_eq!(spawner.alive(&run).unwrap(), Presence::Running, "{key}");
-        set(key, None);
+    set("DOCKER_HOST", Some("unix:///nowhere/docker.sock"));
+    set("DOCKER_CONTEXT", Some("nunki-no-such-context"));
+    // Unrouted, the docker CLI goes where it is told and cannot answer.
+    assert!(
+        docker.liveness(&project, &agent).is_err(),
+        "the environment did not move the docker CLI, and this test proves nothing"
+    );
+    // Routed, every call goes by the pinned context's name, `DOCKER_HOST`
+    // removed: the container is reached.
+    assert_eq!(
+        engine.liveness(&project, &agent).unwrap(),
+        Liveness::Running
+    );
+    assert_eq!(spawner.alive(&run).unwrap(), Presence::Running);
+    let said = engine
+        .exec(
+            &file,
+            &project,
+            nunki::compose::AGENT_SERVICE,
+            &["true".into()],
+        )
+        .unwrap();
+    assert!(said.ok(), "{said:?}");
+    for (key, value) in &before {
+        set(key, value.as_deref());
     }
 
-    // The recorded engine itself stops answering: unknown, and named.
-    let gone = "unix:///nowhere/recorded.sock";
+    // The recorded engine itself stops answering — a context that no
+    // longer exists: unknown, and named.
+    let gone = "context:nunki-no-such-context@unix:///nowhere/recorded.sock";
     std::fs::write(records.join(&project), format!("{gone}\n")).unwrap();
     assert!(engine.liveness(&project, &agent).is_err());
     match spawner.alive(&run).unwrap() {
-        Presence::Unknown(why) => assert!(why.contains(gone), "{why}"),
+        Presence::Unknown(why) => {
+            assert!(why.contains("nunki-no-such-context"), "{why}")
+        }
         other => panic!("{other:?}: an engine that does not answer read as an answer"),
     }
-
-    for (key, value) in before {
-        set(key, value.as_deref());
-    }
+    std::fs::write(records.join(&project), format!("{endpoint}\n")).unwrap();
     down.now().unwrap();
+}
+
+/// Every gesture on a slot — `pause`, `unpause`, `kill` — goes to the engine
+/// the slot was lifted on, and comes back as that engine answered, its
+/// failure named. The routed engine is that engine's in name, and says
+/// where the machine points now as the machine says it.
+#[test]
+fn the_routed_engine_passes_every_gesture_and_its_answer_to_the_engine_the_slot_was_lifted_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("engines");
+    let (machine, orb, desktop) = two_engines();
+    let engine = routed(&machine, &records);
+    assert_eq!(engine.name(), "fake");
+    assert_eq!(
+        engine.endpoint().unwrap(),
+        nunki::engine::Endpoint::At(ORB.into())
+    );
+
+    engine.up(&file(), "nunki-s-one").unwrap();
+    machine.now_at(Some(DESKTOP));
+    assert_eq!(
+        engine.endpoint().unwrap(),
+        nunki::engine::Endpoint::At(DESKTOP.into())
+    );
+    engine.pause(&file(), "nunki-s-one", &["agent"]).unwrap();
+    engine.unpause(&file(), "nunki-s-one", &["agent"]).unwrap();
+    engine.kill(&file(), "nunki-s-one", &["agent"]).unwrap();
+    let services = vec!["agent".to_string()];
+    assert_eq!(
+        orb.calls()[1..],
+        [
+            Call::Pause("nunki-s-one".into(), services.clone()),
+            Call::Unpause("nunki-s-one".into(), services.clone()),
+            Call::Kill("nunki-s-one".into(), services),
+        ]
+    );
+    assert!(desktop.calls().is_empty(), "{:?}", desktop.calls());
+
+    let refusing = std::sync::Arc::new(FakeEngine::default().failing_gestures("not paused"));
+    let machine = std::sync::Arc::new(
+        FakeEngine::default()
+            .answering_at(DESKTOP)
+            .with_engine_at(ORB, refusing.clone()),
+    );
+    let engine = routed(&machine, &records);
+    for err in [
+        engine
+            .pause(&file(), "nunki-s-one", &["agent"])
+            .unwrap_err(),
+        engine
+            .unpause(&file(), "nunki-s-one", &["agent"])
+            .unwrap_err(),
+        engine.kill(&file(), "nunki-s-one", &["agent"]).unwrap_err(),
+    ] {
+        let err = err.to_string();
+        assert!(err.contains("not paused"), "{err}");
+        assert!(err.contains(&format!("on the engine at {ORB}")), "{err}");
+    }
+    assert_eq!(refusing.calls().len(), 3);
+
+    let unpinned = std::sync::Arc::new(FakeEngine::default().unpinned("tcp://x"));
+    assert_eq!(
+        routed(&unpinned, &records).endpoint().unwrap(),
+        nunki::engine::Endpoint::Unpinned("tcp://x".into())
+    );
 }

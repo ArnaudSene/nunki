@@ -1216,3 +1216,53 @@ fn a_reset_removes_a_link_from_the_object_store_and_says_so() {
     );
     assert!(nunki::git::SlotGit::open(&slot.tree).is_ok());
 }
+
+/// The recovery a planted link's refusal names holds whatever an agent puts
+/// beside the link: with a thousand directories in the object store, the
+/// walk that removes it no longer holds a descriptor for each directory
+/// waiting its turn, and succeeds in a process limited to 64. It used to
+/// fail there with "Too many open files", and the slot stayed blocked.
+///
+/// The limit is the child's own: this test runs itself again, by name,
+/// under `ulimit -n 64`, and the child does the walk.
+#[test]
+fn a_planted_link_among_a_thousand_directories_is_removed_under_a_small_descriptor_limit() {
+    const CHILD: &str = "NUNKI_UNPLANT_UNDER_A_LIMIT";
+    const NAME: &str =
+        "a_planted_link_among_a_thousand_directories_is_removed_under_a_small_descriptor_limit";
+    if let Ok(tree) = std::env::var(CHILD) {
+        let removed = nunki::git::unplant_objects(Path::new(&tree)).unwrap();
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("slot");
+    let objects = tree.join(".git/objects");
+    for n in 0..1000 {
+        std::fs::create_dir_all(objects.join(format!("d{n:04}"))).unwrap();
+    }
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+    let link = objects.join("d0500/ab");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -n 64 && exec \"$0\" \"$1\" --exact --test-threads=1 --nocapture")
+        .arg(std::env::current_exe().unwrap())
+        .arg(NAME)
+        .env(CHILD, &tree)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran nothing: {said}");
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(names(&outside), ["kept"]);
+}

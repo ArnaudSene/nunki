@@ -156,6 +156,22 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
 }
 
+/// Where an engine answers now, as [`Engine::endpoint`] says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// Every call about a slot lifted now can be sent here again, with the
+    /// same security: the engine's own spelling, opaque to nunki, which it
+    /// hands back to [`Engine::at`].
+    At(String),
+    /// The engine answers, but where it answers cannot be recorded without
+    /// losing what secures it — a `tcp://` address whose TLS lives in the
+    /// environment, not in the address. A slot lifted now is not pinned,
+    /// and this says why, for the launch to say once.
+    Unpinned(String),
+    /// The engine has no such notion (the local engine): never pinned.
+    Nowhere,
+}
+
 /// How a failed command names the endpoint it was pinned to, if any.
 fn on(at: &str) -> String {
     if at.is_empty() {
@@ -290,9 +306,8 @@ pub trait Engine: Send + Sync {
     /// The endpoint this engine answers on **now**, as its own command line
     /// resolves it from the machine's configuration: an address nunki
     /// records for a slot when it lifts the slot's profile, and reads back
-    /// for every later call about it ([`routed`]). Opaque to nunki. `None`
-    /// for an engine with no such notion: its calls are never pinned.
-    fn endpoint(&self) -> Result<Option<String>, EngineError>;
+    /// for every later call about it ([`routed`]), or why it may not be.
+    fn endpoint(&self) -> Result<Endpoint, EngineError>;
 
     /// This engine with every call sent to `endpoint`, whatever the
     /// machine's configuration says by the time it is made: the engine a

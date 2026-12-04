@@ -88,6 +88,11 @@ pub enum Step {
     /// said, path and reason ([`crate::git::Leftover::said`]). A warning:
     /// the new git directory stands, and nothing reads these.
     GitdirLeft { said: Vec<String> },
+    /// A launch lifted the slot where its engine could not be recorded
+    /// ([`crate::engine::Endpoint::Unpinned`]): later calls about it go
+    /// wherever the docker CLI points at each call. Said once, at the
+    /// launch, with why.
+    Unpinned { why: String },
     /// The host filled these advisory databases after the slot's profile was
     /// written, and `verify` mounted them before playing a gate: the agent's
     /// container was recreated with them (SPEC 4.4, gate 8).
@@ -498,6 +503,7 @@ pub fn verify_as(
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
                 steps.extend(gitdir_step(&launched.gitdir_left));
+                steps.extend(launched.unpinned.clone().map(|why| Step::Unpinned { why }));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }
@@ -752,6 +758,7 @@ pub fn verify_as(
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
                 steps.extend(gitdir_step(&launched.gitdir_left));
+                steps.extend(launched.unpinned.clone().map(|why| Step::Unpinned { why }));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }
@@ -863,6 +870,7 @@ pub fn verify_as(
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
                 steps.extend(gitdir_step(&launched.gitdir_left));
+                steps.extend(launched.unpinned.clone().map(|why| Step::Unpinned { why }));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }

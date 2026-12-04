@@ -1440,6 +1440,11 @@ fn main() -> ExitCode {
                                     eprintln!("nunki: warning: {line}");
                                 }
                             }
+                            nunki::verify::Step::Unpinned { why } => {
+                                eprintln!(
+                                    "nunki: warning: this slot is not pinned to its engine: {why}"
+                                );
+                            }
                             nunki::verify::Step::CampaignEnded { since } => {
                                 println!(
                                     "campaign  ended — one had been rewriting the clean copy \
@@ -2258,6 +2263,9 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                     println!("mission {id} started in slot {}", state.slot);
                     for left in &started.gitdir_left {
                         eprintln!("nunki: warning: {}", left.said());
+                    }
+                    if let Some(why) = &started.unpinned {
+                        eprintln!("nunki: warning: this slot is not pinned to its engine: {why}");
                     }
                     println!(
                         "origin  {}",

@@ -451,6 +451,8 @@ pub struct Started {
     pub compared: git::AgainstOrigin,
     /// What the handover of the tree set aside and could not remove.
     pub gitdir_left: Vec<git::Leftover>,
+    /// Why the slot was lifted without its engine recorded, when it was.
+    pub unpinned: Option<String>,
 }
 
 /// Start the mission's first run: the coder, on its first lot.
@@ -540,6 +542,7 @@ pub fn start(
         base: brought.or(launched.base),
         compared,
         gitdir_left: launched.gitdir_left,
+        unpinned: launched.unpinned,
     })
 }
 
@@ -805,6 +808,9 @@ pub struct Launched {
     /// What the handover of the tree set aside and could not remove
     /// ([`hand_tree`]): warnings, said and not acted on.
     pub gitdir_left: Vec<git::Leftover>,
+    /// Why the slot was lifted without its engine recorded, when it was
+    /// ([`crate::engine::routed::unpinned`]): said once, at the launch.
+    pub unpinned: Option<String>,
 }
 
 /// End the mutation campaign this launch is about to kill, and say since
@@ -1227,6 +1233,8 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     seed_writable(slot, &writable)?;
 
     lift(engine.as_ref(), project, &file, &compose_project, &plan)?;
+    // Lifted where nothing could be recorded: said once, at this launch.
+    let unpinned = crate::engine::routed::unpinned(project, &compose_project, engine.as_ref());
     // And the ownership of that volume comes from the **image**, not from the
     // tree: an image built before the stack declared this directory yields a
     // root-owned volume, silently, and the first build inside the container
@@ -1300,6 +1308,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
         ports_dropped,
         base,
         gitdir_left,
+        unpinned,
     })
 }
 
