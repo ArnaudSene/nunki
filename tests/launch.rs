@@ -539,7 +539,10 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
         db_before, db_after,
         "the project's service was replaced by the switch"
     );
-    assert_eq!(docker.liveness(&db_after).unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness(&compose_project, &db_after).unwrap(),
+        Liveness::Running
+    );
     let left = docker
         .exec(
             &file,

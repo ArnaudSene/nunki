@@ -133,12 +133,23 @@ fn unsupported(verb: &str) -> EngineError {
             "the local engine does not implement {verb}: it runs commands and ends \
              processes, and says so rather than answering as if it had"
         ),
+        at: String::new(),
     }
 }
 
 impl Engine for LocalEngine {
     fn name(&self) -> &'static str {
         "local"
+    }
+
+    /// The local engine runs processes on this machine: there is nowhere
+    /// else to send them, and nothing to record.
+    fn endpoint(&self) -> Result<Option<String>, EngineError> {
+        Ok(None)
+    }
+
+    fn at(&self, _endpoint: &str) -> Result<std::sync::Arc<dyn Engine>, EngineError> {
+        Err(unsupported("an endpoint"))
     }
 
     fn dialect(&self) -> &Dialect {
@@ -212,7 +223,7 @@ impl Engine for LocalEngine {
         Ok(Some(CONTAINER.to_string()))
     }
 
-    fn liveness(&self, _container: &str) -> Result<Liveness, EngineError> {
+    fn liveness(&self, _project: &str, _container: &str) -> Result<Liveness, EngineError> {
         Ok(match *self.up.lock().unwrap() {
             true => Liveness::Running,
             false => Liveness::Gone,
@@ -231,7 +242,7 @@ impl Engine for LocalEngine {
     }
 
     /// Never named: [`Engine::writers`] is refused here.
-    fn stopping(&self, container: &str) -> CommandSpec {
+    fn stopping(&self, _project: &str, container: &str) -> CommandSpec {
         CommandSpec {
             program: "local-engine".to_string(),
             args: vec!["stop".to_string(), container.to_string()],
@@ -240,12 +251,12 @@ impl Engine for LocalEngine {
         }
     }
 
-    fn remove(&self, _containers: &[String]) -> Result<(), EngineError> {
+    fn remove(&self, _project: &str, _containers: &[String]) -> Result<(), EngineError> {
         Err(unsupported("remove"))
     }
 
     /// Never named: this engine lists no container a services file lifted.
-    fn removal(&self, container: &str) -> CommandSpec {
+    fn removal(&self, _project: &str, container: &str) -> CommandSpec {
         CommandSpec {
             program: "local-engine".to_string(),
             args: vec!["rm".to_string(), container.to_string()],
@@ -254,7 +265,7 @@ impl Engine for LocalEngine {
         }
     }
 
-    fn remove_volume(&self, _name: &str) -> Result<bool, EngineError> {
+    fn remove_volume(&self, _project: &str, _name: &str) -> Result<bool, EngineError> {
         Err(unsupported("volume rm"))
     }
 

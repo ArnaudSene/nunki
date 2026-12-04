@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::{
     Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, ProjectVolume, Writer,
@@ -66,6 +66,12 @@ pub struct FakeEngine {
     /// What [`Engine::writers`] answers: the containers up, or why the
     /// engine could not say.
     writers: Mutex<Result<Vec<Scoped>, String>>,
+    /// What [`Engine::endpoint`] answers: where this engine says it answers
+    /// now, `None` for no such notion, or why it could not say.
+    endpoint: Mutex<Result<Option<String>, String>>,
+    /// The engines [`Engine::at`] hands out, by endpoint: one an endpoint
+    /// not listed here is refused.
+    pinned: Mutex<BTreeMap<String, Arc<dyn Engine>>>,
 }
 
 impl Default for FakeEngine {
@@ -97,11 +103,42 @@ impl Default for FakeEngine {
             unanswered: Mutex::new(Default::default()),
             made_on_up: Mutex::new(Vec::new()),
             writers: Mutex::new(Ok(Vec::new())),
+            endpoint: Mutex::new(Ok(None)),
+            pinned: Mutex::new(BTreeMap::new()),
         }
     }
 }
 
 impl FakeEngine {
+    /// Answer [`Engine::endpoint`] with `endpoint`: where the machine's
+    /// configuration points this engine now.
+    pub fn answering_at(self, endpoint: &str) -> Self {
+        self.now_at(Some(endpoint));
+        self
+    }
+
+    /// Point it elsewhere from now on, as a human switching the docker
+    /// CLI's current context does under a running mission. `None`: no
+    /// endpoint at all.
+    pub fn now_at(&self, endpoint: Option<&str>) {
+        *self.endpoint.lock().unwrap() = Ok(endpoint.map(str::to_string));
+    }
+
+    /// [`Engine::endpoint`] fails, saying `why`.
+    pub fn with_endpoint_unknown(self, why: &str) -> Self {
+        *self.endpoint.lock().unwrap() = Err(why.to_string());
+        self
+    }
+
+    /// The engine [`Engine::at`] hands out for `endpoint`.
+    pub fn with_engine_at(self, endpoint: &str, engine: Arc<dyn Engine>) -> Self {
+        self.pinned
+            .lock()
+            .unwrap()
+            .insert(endpoint.to_string(), engine);
+        self
+    }
+
     pub fn with_container(self, service: &str, container: &str) -> Self {
         self.containers
             .lock()
@@ -271,6 +308,28 @@ impl Engine for FakeEngine {
         &self.dialect
     }
 
+    fn endpoint(&self) -> Result<Option<String>, EngineError> {
+        self.endpoint
+            .lock()
+            .unwrap()
+            .clone()
+            .map_err(EngineError::Unreadable)
+    }
+
+    fn at(&self, endpoint: &str) -> Result<Arc<dyn Engine>, EngineError> {
+        self.pinned
+            .lock()
+            .unwrap()
+            .get(endpoint)
+            .cloned()
+            .ok_or_else(|| EngineError::Command {
+                verb: "at",
+                status: "unreachable".to_string(),
+                stderr: "nothing answers there".to_string(),
+                at: endpoint.to_string(),
+            })
+    }
+
     fn up(&self, _file: &Path, project: &str) -> Result<(), EngineError> {
         self.record(Call::Up(project.to_string()));
         let made: Vec<Container> = std::mem::take(&mut *self.made_on_up.lock().unwrap());
@@ -280,6 +339,7 @@ impl Engine for FakeEngine {
                 verb: "up",
                 status: "1".to_string(),
                 stderr,
+                at: String::new(),
             }),
             None => Ok(()),
         }
@@ -322,6 +382,7 @@ impl Engine for FakeEngine {
                 verb: "stop",
                 status: "1".to_string(),
                 stderr,
+                at: String::new(),
             }),
             None => Ok(()),
         }
@@ -394,7 +455,7 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn liveness(&self, container: &str) -> Result<Liveness, EngineError> {
+    fn liveness(&self, _project: &str, container: &str) -> Result<Liveness, EngineError> {
         self.record(Call::Liveness(container.to_string()));
         if self.unanswered.lock().unwrap().contains(container) {
             return Err(EngineError::Unreadable(format!(
@@ -435,7 +496,7 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn stopping(&self, container: &str) -> crate::harness::spawn::CommandSpec {
+    fn stopping(&self, _project: &str, container: &str) -> crate::harness::spawn::CommandSpec {
         crate::harness::spawn::CommandSpec {
             program: "fake-engine".to_string(),
             args: vec!["stop".to_string(), container.to_string()],
@@ -444,7 +505,7 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn removal(&self, container: &str) -> crate::harness::spawn::CommandSpec {
+    fn removal(&self, _project: &str, container: &str) -> crate::harness::spawn::CommandSpec {
         crate::harness::spawn::CommandSpec {
             program: "fake-engine".to_string(),
             args: vec!["rm".to_string(), container.to_string()],
@@ -453,7 +514,7 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn remove(&self, containers: &[String]) -> Result<(), EngineError> {
+    fn remove(&self, _project: &str, containers: &[String]) -> Result<(), EngineError> {
         self.record(Call::Remove(containers.to_vec()));
         self.lifted
             .lock()
@@ -462,7 +523,7 @@ impl Engine for FakeEngine {
         Ok(())
     }
 
-    fn remove_volume(&self, name: &str) -> Result<bool, EngineError> {
+    fn remove_volume(&self, _project: &str, name: &str) -> Result<bool, EngineError> {
         self.record(Call::RemoveVolume(name.to_string()));
         if !self.volumes.lock().unwrap().contains(name) {
             return Ok(false);
@@ -472,6 +533,7 @@ impl Engine for FakeEngine {
                 verb: "volume rm",
                 status: "1".to_string(),
                 stderr: format!("Error response from daemon: remove {name}: volume is in use"),
+                at: String::new(),
             });
         }
         self.volumes.lock().unwrap().remove(name);

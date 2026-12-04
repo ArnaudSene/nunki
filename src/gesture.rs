@@ -238,7 +238,10 @@ pub fn resume(
     // here, not the odd one. The engine already has the word for the
     // distinction (`Liveness::Paused`), which is what it was given one for.
     if let Some(handle) = &state.run
-        && engine.liveness(&handle.container)? == crate::engine::Liveness::Paused
+        && engine.liveness(
+            &crate::compose::project_name(&project.session(), &state.slot)?,
+            &handle.container,
+        )? == crate::engine::Liveness::Paused
     {
         let file = crate::run::profile_path(project, &state.slot);
         let compose_project = crate::compose::project_name(&project.session(), &state.slot)?;

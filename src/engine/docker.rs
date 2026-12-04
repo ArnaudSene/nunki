@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::cli::{Cli, RealCli};
 use super::{
@@ -50,7 +51,10 @@ impl Default for Config {
 pub struct Docker {
     config: Config,
     dialect: Dialect,
-    cli: Box<dyn Cli>,
+    cli: Arc<dyn Cli>,
+    /// The endpoint every call is sent to ([`Engine::at`]), or `None` for
+    /// wherever the machine's configuration points at the time of the call.
+    at: Option<String>,
 }
 
 impl Docker {
@@ -65,7 +69,8 @@ impl Docker {
                 host_alias: "host.docker.internal".to_string(),
                 userns: None,
             },
-            cli,
+            cli: Arc::from(cli),
+            at: None,
         }
     }
 
@@ -92,16 +97,53 @@ impl Docker {
             program,
             args: all,
             cwd: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
-            env: BTreeMap::new(),
+            env: self.pinned_env(),
+        }
+    }
+
+    /// What sends a Compose command to the pinned endpoint. By the
+    /// environment, which `docker compose` and a standalone `docker-compose`
+    /// (`HQ_COMPOSE`) both read: `DOCKER_HOST` names it, and
+    /// `DOCKER_CONTEXT=default` makes it the one read, since the docker CLI
+    /// lets a `DOCKER_CONTEXT` the caller set win over `DOCKER_HOST`, and the
+    /// default context is the one `DOCKER_HOST` configures.
+    fn pinned_env(&self) -> BTreeMap<String, String> {
+        match &self.at {
+            Some(at) => BTreeMap::from([
+                ("DOCKER_CONTEXT".to_string(), "default".to_string()),
+                ("DOCKER_HOST".to_string(), at.clone()),
+            ]),
+            None => BTreeMap::new(),
         }
     }
 
     fn engine_command(&self, args: &[&str]) -> CommandSpec {
+        // `--host` on the command line, where a human reading a command nunki
+        // names sees which engine it goes to: the docker CLI lets the flag
+        // win over `DOCKER_CONTEXT` and the current context alike.
+        let mut all: Vec<String> = match &self.at {
+            Some(at) => vec!["--host".to_string(), at.clone()],
+            None => Vec::new(),
+        };
+        all.extend(args.iter().map(|a| a.to_string()));
         CommandSpec {
             program: self.config.engine.clone(),
-            args: args.iter().map(|a| a.to_string()).collect(),
+            args: all,
             cwd: PathBuf::from("."),
             env: BTreeMap::new(),
+        }
+    }
+
+    fn failed(&self, verb: &'static str, out: &std::process::Output) -> EngineError {
+        EngineError::Command {
+            verb,
+            status: out
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signalled".to_string()),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            at: self.at.clone().unwrap_or_default(),
         }
     }
 
@@ -110,15 +152,7 @@ impl Docker {
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            Err(EngineError::Command {
-                verb,
-                status: out
-                    .status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signalled".to_string()),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            })
+            Err(self.failed(verb, &out))
         }
     }
 }
@@ -249,7 +283,42 @@ impl Engine for Docker {
         self.compose_command(file, project, &borrowed)
     }
 
-    fn liveness(&self, container: &str) -> Result<Liveness, EngineError> {
+    fn endpoint(&self) -> Result<Option<String>, EngineError> {
+        if let Some(at) = &self.at {
+            return Ok(Some(at.clone()));
+        }
+        // The current context as the docker CLI resolves it right now —
+        // `DOCKER_CONTEXT`, else `DOCKER_HOST` through the default context,
+        // else the context `docker context use` chose — and the address it
+        // points at. Its own resolution, not a reading of its files.
+        let out = self.run(
+            "context inspect",
+            &self.engine_command(&[
+                "context",
+                "inspect",
+                "--format",
+                "{{.Endpoints.docker.Host}}",
+            ]),
+        )?;
+        let host = out.trim();
+        if host.is_empty() || host.contains(char::is_whitespace) {
+            return Err(EngineError::Unreadable(format!(
+                "the current docker context names no single endpoint: {host:?}"
+            )));
+        }
+        Ok(Some(host.to_string()))
+    }
+
+    fn at(&self, endpoint: &str) -> Result<Arc<dyn Engine>, EngineError> {
+        Ok(Arc::new(Docker {
+            config: self.config.clone(),
+            dialect: self.dialect.clone(),
+            cli: self.cli.clone(),
+            at: Some(endpoint.to_string()),
+        }))
+    }
+
+    fn liveness(&self, _project: &str, container: &str) -> Result<Liveness, EngineError> {
         let spec = self.engine_command(&[
             "inspect",
             "-f",
@@ -271,15 +340,7 @@ impl Engine for Docker {
             // listing is `Gone`, anything else is an error. Listed rather
             // than read out of `inspect`'s message, which would be a guess
             // about wording ([`Docker::remove_volume`] says the same).
-            let failed = EngineError::Command {
-                verb: "inspect",
-                status: out
-                    .status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signalled".to_string()),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            };
+            let failed = self.failed("inspect", &out);
             let filter = format!("id={container}");
             let listed = self.run(
                 "ps",
@@ -346,11 +407,11 @@ impl Engine for Docker {
         parse_writers(&out)
     }
 
-    fn stopping(&self, container: &str) -> CommandSpec {
+    fn stopping(&self, _project: &str, container: &str) -> CommandSpec {
         self.engine_command(&["stop", container])
     }
 
-    fn remove(&self, containers: &[String]) -> Result<(), EngineError> {
+    fn remove(&self, _project: &str, containers: &[String]) -> Result<(), EngineError> {
         if containers.is_empty() {
             return Ok(());
         }
@@ -362,13 +423,13 @@ impl Engine for Docker {
         Ok(())
     }
 
-    fn removal(&self, container: &str) -> CommandSpec {
+    fn removal(&self, _project: &str, container: &str) -> CommandSpec {
         // No `-f`: the container this names has exited, and one running
         // after all is refused rather than stopped. No `-v` either.
         self.engine_command(&["rm", container])
     }
 
-    fn remove_volume(&self, name: &str) -> Result<bool, EngineError> {
+    fn remove_volume(&self, _project: &str, name: &str) -> Result<bool, EngineError> {
         // Listed first, and compared whole: `--filter name=` matches a part
         // of a name, and reading "no such volume" out of an error message
         // would be a guess about wording.

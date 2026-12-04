@@ -223,7 +223,7 @@ impl ContainerSpawner {
     /// campaign in the same container carries its own tag, and is never one
     /// of the run's.
     pub fn reap(&self, container: &str, log: &Path) -> io::Result<Option<Vec<u32>>> {
-        match self.engine.liveness(container) {
+        match self.engine.liveness(&self.project, container) {
             Ok(Liveness::Running) => {}
             Ok(_) => return Ok(None),
             Err(e) => return Err(io::Error::other(e)),
@@ -265,7 +265,7 @@ impl ContainerSpawner {
     /// harness run — `nunki mission stop --now`, the emergency brake — and it
     /// keeps doing exactly what it did.
     pub fn halt(&self, container: &str, log: &Path) -> Halt {
-        match self.engine.liveness(container) {
+        match self.engine.liveness(&self.project, container) {
             Ok(Liveness::Running) => {}
             Ok(Liveness::Paused) => return Halt::Paused,
             Ok(Liveness::Exited(code)) => {
@@ -444,7 +444,7 @@ impl Spawner for ContainerSpawner {
                 "the run recorded no container, so the engine cannot be asked about it".into(),
             ));
         }
-        match self.engine.liveness(&spawned.container) {
+        match self.engine.liveness(&self.project, &spawned.container) {
             Ok(Liveness::Running) => {}
             // Asked before the probe, because the probe cannot run: the
             // engine refuses to exec into a frozen container outright

@@ -1464,7 +1464,7 @@ fn take_down_and_up(
     lifts: std::collections::BTreeSet<String>,
 ) -> Result<Vec<String>, RunError> {
     if !stale.is_empty() {
-        engine.remove(&stale)?;
+        engine.remove(compose_project, &stale)?;
     }
     let kept: Vec<crate::engine::Container> = listed
         .into_iter()
@@ -1514,11 +1514,12 @@ pub fn not_started(
         if container.digest.is_none() || !before.iter().any(|b| b.service == container.service) {
             continue;
         }
-        if let crate::engine::Liveness::Exited(code) = engine.liveness(&container.id).ok()?
+        if let crate::engine::Liveness::Exited(code) =
+            engine.liveness(compose_project, &container.id).ok()?
             && code != 0
         {
             stuck.push(Stuck {
-                removal: engine.removal(&container.id).display(),
+                removal: engine.removal(compose_project, &container.id).display(),
                 service: container.service,
                 container: container.id,
                 code,

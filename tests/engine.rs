@@ -210,20 +210,29 @@ fn liveness_reads_the_engine_and_treats_an_unknown_container_as_an_answer() {
     // one — and a stall check would then read it as an agent that stopped
     // thinking.
     let (docker, _) = recorded(vec![saying(0, "true false 0\n", "")]);
-    assert_eq!(docker.liveness("c1").unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness("nunki-demo", "c1").unwrap(),
+        Liveness::Running
+    );
 
     let (docker, _) = recorded(vec![saying(0, "true true 0\n", "")]);
-    assert_eq!(docker.liveness("c1").unwrap(), Liveness::Paused);
+    assert_eq!(
+        docker.liveness("nunki-demo", "c1").unwrap(),
+        Liveness::Paused
+    );
 
     let (docker, _) = recorded(vec![saying(0, "false false 137\n", "")]);
-    assert_eq!(docker.liveness("c1").unwrap(), Liveness::Exited(137));
+    assert_eq!(
+        docker.liveness("nunki-demo", "c1").unwrap(),
+        Liveness::Exited(137)
+    );
 
     // A machine that slept, an engine restarted without its containers, a
     // slot removed: the engine knowing nothing is a fact, not a failure.
     // Gone because the engine said so: it answered a listing of the
     // container, and the listing was empty.
     let (docker, cli) = recorded(vec![saying(1, "", "No such object: c1"), saying(0, "", "")]);
-    assert_eq!(docker.liveness("c1").unwrap(), Liveness::Gone);
+    assert_eq!(docker.liveness("nunki-demo", "c1").unwrap(), Liveness::Gone);
     assert_eq!(
         cli.lines().last().map(String::as_str),
         Some("docker ps -a -q --no-trunc --filter id=c1")
@@ -231,7 +240,7 @@ fn liveness_reads_the_engine_and_treats_an_unknown_container_as_an_answer() {
 
     let (docker, _) = recorded(vec![saying(0, "perhaps\n", "")]);
     assert!(
-        docker.liveness("c1").is_err(),
+        docker.liveness("nunki-demo", "c1").is_err(),
         "an answer we cannot read is an error, not a guess"
     );
 }
@@ -245,7 +254,7 @@ fn an_engine_that_cannot_be_reached_never_says_a_container_is_gone() {
     let unreachable = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. \
                        Is the docker daemon running?";
     let (docker, _) = recorded(vec![saying(1, "", unreachable), saying(1, "", unreachable)]);
-    let err = docker.liveness("c1").unwrap_err();
+    let err = docker.liveness("nunki-demo", "c1").unwrap_err();
     assert!(err.to_string().contains("Cannot connect"), "{err}");
 
     // Listed, and still there: it could not be inspected, which is no
@@ -254,7 +263,7 @@ fn an_engine_that_cannot_be_reached_never_says_a_container_is_gone() {
         saying(1, "", "permission denied"),
         saying(0, "c1\n", ""),
     ]);
-    let err = docker.liveness("c1").unwrap_err();
+    let err = docker.liveness("nunki-demo", "c1").unwrap_err();
     assert!(err.to_string().contains("inspect"), "{err}");
     assert!(err.to_string().contains("permission denied"), "{err}");
 }
@@ -334,7 +343,10 @@ fn the_fake_engine_records_what_it_was_asked() {
         .container_of(&nowhere(), "nunki-demo", "agent")
         .unwrap()
         .unwrap();
-    assert_eq!(engine.liveness(&container).unwrap(), Liveness::Running);
+    assert_eq!(
+        engine.liveness("nunki-demo", &container).unwrap(),
+        Liveness::Running
+    );
     engine.stop(&nowhere(), "nunki-demo", &["agent"]).unwrap();
 
     assert_eq!(
@@ -359,7 +371,7 @@ fn the_fake_engine_answers_liveness_in_turn_and_keeps_the_last_answer() {
         .with_livenesses("c-other", vec![Liveness::Exited(137)]);
 
     let asked: Vec<Liveness> = (0..4)
-        .map(|_| engine.liveness("c-agent").unwrap())
+        .map(|_| engine.liveness("nunki-demo", "c-agent").unwrap())
         .collect();
     assert_eq!(
         asked,
@@ -371,7 +383,10 @@ fn the_fake_engine_answers_liveness_in_turn_and_keeps_the_last_answer() {
         ]
     );
     for _ in 0..3 {
-        assert_eq!(engine.liveness("c-other").unwrap(), Liveness::Exited(137));
+        assert_eq!(
+            engine.liveness("nunki-demo", "c-other").unwrap(),
+            Liveness::Exited(137)
+        );
     }
 }
 
@@ -437,7 +452,10 @@ fn live_a_profile_switch_keeps_the_projects_services() {
         .container_of(&mission, &project, "agent")
         .unwrap()
         .expect("the agent has a container");
-    assert_eq!(docker.liveness(&agent_before).unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness(&project, &agent_before).unwrap(),
+        Liveness::Running
+    );
 
     let who = docker
         .exec(&mission, &project, "agent", &["id".to_string()])
@@ -452,12 +470,12 @@ fn live_a_profile_switch_keeps_the_projects_services() {
         .stop(&mission, &project, &["agent", "firewall"])
         .unwrap();
     assert_eq!(
-        docker.liveness(&agent_before).unwrap(),
+        docker.liveness(&project, &agent_before).unwrap(),
         Liveness::Gone,
         "the previous agent's container is removed, not left behind"
     );
     assert_eq!(
-        docker.liveness(&db_before).unwrap(),
+        docker.liveness(&project, &db_before).unwrap(),
         Liveness::Running,
         "the project's service must not have been touched"
     );
@@ -482,7 +500,10 @@ fn live_a_profile_switch_keeps_the_projects_services() {
     println!("agent {} → {}", &agent_before[..12], &agent_after[..12]);
 
     down.now().unwrap();
-    assert_eq!(docker.liveness(&db_after).unwrap(), Liveness::Gone);
+    assert_eq!(
+        docker.liveness(&project, &db_after).unwrap(),
+        Liveness::Gone
+    );
 }
 
 /// A profile of the same slot, written where the engine can read it.
@@ -798,13 +819,16 @@ fn live_a_frozen_container_is_not_a_running_one() {
         .container_of(&file, &project, nunki::compose::AGENT_SERVICE)
         .unwrap()
         .expect("the agent has a container");
-    assert_eq!(docker.liveness(&agent).unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness(&project, &agent).unwrap(),
+        Liveness::Running
+    );
 
     docker
         .pause(&file, &project, &nunki::run::SERVICES)
         .unwrap();
     assert_eq!(
-        docker.liveness(&agent).unwrap(),
+        docker.liveness(&project, &agent).unwrap(),
         Liveness::Paused,
         "a frozen container must not read as a running one"
     );
@@ -830,7 +854,10 @@ fn live_a_frozen_container_is_not_a_running_one() {
     docker
         .unpause(&file, &project, &nunki::run::SERVICES)
         .unwrap();
-    assert_eq!(docker.liveness(&agent).unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness(&project, &agent).unwrap(),
+        Liveness::Running
+    );
     // Unfrozen exactly there: the same container, not a new one.
     assert_eq!(
         docker
@@ -843,7 +870,10 @@ fn live_a_frozen_container_is_not_a_running_one() {
     // The emergency brake: killed, not asked. `docker kill` leaves 137.
     docker.kill(&file, &project, &nunki::run::SERVICES).unwrap();
     assert!(
-        matches!(docker.liveness(&agent).unwrap(), Liveness::Exited(_)),
+        matches!(
+            docker.liveness(&project, &agent).unwrap(),
+            Liveness::Exited(_)
+        ),
         "the container is gone and nothing was waited for"
     );
     // And the project's own service is untouched by all three.
@@ -851,7 +881,7 @@ fn live_a_frozen_container_is_not_a_running_one() {
         .container_of(&file, &project, "db")
         .unwrap()
         .expect("the project's service has a container");
-    assert_eq!(docker.liveness(&db).unwrap(), Liveness::Running);
+    assert_eq!(docker.liveness(&project, &db).unwrap(), Liveness::Running);
 
     down.now().unwrap();
 }
@@ -1007,16 +1037,18 @@ fn a_container_line_nunki_cannot_read_is_an_error() {
 #[test]
 fn removing_containers_never_takes_a_volume_with_them() {
     let (docker, cli) = recorded(vec![]);
-    docker.remove(&["c1".into(), "c2".into()]).unwrap();
+    docker
+        .remove("nunki-demo", &["c1".into(), "c2".into()])
+        .unwrap();
     let lines = cli.lines();
     assert_eq!(lines, vec!["docker rm -f c1 c2".to_string()]);
 
     let (docker, cli) = recorded(vec![]);
-    docker.remove(&[]).unwrap();
+    docker.remove("nunki-demo", &[]).unwrap();
     assert!(cli.lines().is_empty(), "nothing to remove runs nothing");
 
     let (docker, _) = recorded(vec![saying(1, "", "busy")]);
-    assert!(docker.remove(&["c1".into()]).is_err());
+    assert!(docker.remove("nunki-demo", &["c1".into()]).is_err());
 }
 
 /// The removal a message names for a human (#140) takes no volume either,
@@ -1025,7 +1057,7 @@ fn removing_containers_never_takes_a_volume_with_them() {
 #[test]
 fn the_removal_named_for_a_human_takes_no_volume_and_stops_nothing() {
     let (docker, cli) = recorded(vec![]);
-    assert_eq!(docker.removal("c1").display(), "docker rm c1");
+    assert_eq!(docker.removal("nunki-demo", "c1").display(), "docker rm c1");
     assert!(cli.lines().is_empty(), "named, not run");
 }
 
@@ -1039,7 +1071,11 @@ fn a_volume_is_removed_by_name_and_one_the_engine_lacks_is_not_an_error() {
         saying(0, "nunki-one-proof-old\nnunki-one-proof\n", ""),
         ok(),
     ]);
-    assert!(docker.remove_volume("nunki-one-proof").unwrap());
+    assert!(
+        docker
+            .remove_volume("nunki-one", "nunki-one-proof")
+            .unwrap()
+    );
     let lines = cli.lines();
     assert_eq!(
         lines,
@@ -1051,7 +1087,11 @@ fn a_volume_is_removed_by_name_and_one_the_engine_lacks_is_not_an_error() {
 
     // Only a longer name listed: none by that name, and nothing removed.
     let (docker, cli) = recorded(vec![saying(0, "nunki-one-proof-old\n", "")]);
-    assert!(!docker.remove_volume("nunki-one-proof").unwrap());
+    assert!(
+        !docker
+            .remove_volume("nunki-one", "nunki-one-proof")
+            .unwrap()
+    );
     assert_eq!(cli.lines().len(), 1);
 
     // In use: an error carrying the engine's words.
@@ -1063,7 +1103,9 @@ fn a_volume_is_removed_by_name_and_one_the_engine_lacks_is_not_an_error() {
             "Error response from daemon: remove nunki-one-proof: volume is in use",
         ),
     ]);
-    let err = docker.remove_volume("nunki-one-proof").unwrap_err();
+    let err = docker
+        .remove_volume("nunki-one", "nunki-one-proof")
+        .unwrap_err();
     assert!(err.to_string().contains("volume is in use"), "{err}");
 }
 
@@ -1709,7 +1751,10 @@ fn a_question_about_the_containers_up_that_fails_is_never_nothing_up() {
 #[test]
 fn the_stop_named_for_a_human_is_the_engines_and_runs_nothing() {
     let (docker, cli) = recorded(vec![]);
-    assert_eq!(docker.stopping("c1").display(), "docker stop c1");
+    assert_eq!(
+        docker.stopping("nunki-demo", "c1").display(),
+        "docker stop c1"
+    );
     assert!(cli.lines().is_empty(), "named, not run");
 }
 
@@ -1843,4 +1888,445 @@ fn a_project_a_live_test_lifts_is_taken_down_when_the_test_panics() {
         .filter(|c| *c == Call::Down("nunki-green".to_string(), true))
         .count();
     assert_eq!(downs, 1);
+}
+
+/// Pinned to an endpoint, the Docker adapter sends every command there,
+/// whatever the docker CLI's context says: Compose through the environment
+/// (`DOCKER_HOST`, and `DOCKER_CONTEXT=default` so that a context the
+/// caller set does not win), the engine's own CLI through `--host`, which
+/// a human reading a command nunki names sees. A failure names the
+/// endpoint. Unpinned, nothing of this is added.
+#[test]
+fn a_pinned_docker_sends_every_command_to_its_endpoint_and_names_it_when_it_fails() {
+    const ORB: &str = "unix:///Users/me/.orbstack/run/docker.sock";
+    let (docker, cli) = recorded(vec![
+        ok(),
+        saying(
+            1,
+            "",
+            "Cannot connect to the Docker daemon. Is the docker daemon running?",
+        ),
+    ]);
+    let pinned = docker.at(ORB).unwrap();
+
+    pinned.up(&file(), "nunki-demo").unwrap();
+    let err = pinned.containers("nunki-demo").unwrap_err().to_string();
+
+    let seen = cli.seen.lock().unwrap().clone();
+    assert_eq!(seen[0].args[..2], ["compose", "-p"], "{:?}", seen[0]);
+    assert_eq!(
+        seen[0].env.get("DOCKER_HOST").map(String::as_str),
+        Some(ORB)
+    );
+    assert_eq!(
+        seen[0].env.get("DOCKER_CONTEXT").map(String::as_str),
+        Some("default")
+    );
+    assert_eq!(seen[1].args[..3], ["--host", ORB, "ps"], "{:?}", seen[1]);
+    assert!(err.contains(&format!("on the engine at {ORB}")), "{err}");
+    assert_eq!(
+        pinned.stopping("nunki-demo", "c1").display(),
+        format!("docker --host {ORB} stop c1")
+    );
+    assert_eq!(
+        pinned.removal("nunki-demo", "c1").display(),
+        format!("docker --host {ORB} rm c1")
+    );
+    let run = pinned.detached_command(&file(), "nunki-demo", "agent", &[], &["true".into()]);
+    assert_eq!(run.env.get("DOCKER_HOST").map(String::as_str), Some(ORB));
+
+    let (docker, cli) = recorded(vec![ok(), saying(1, "", "no")]);
+    docker.up(&file(), "nunki-demo").unwrap();
+    let err = docker.containers("nunki-demo").unwrap_err().to_string();
+    let seen = cli.seen.lock().unwrap().clone();
+    assert!(seen[0].env.is_empty(), "{:?}", seen[0]);
+    assert_eq!(seen[1].args[0], "ps", "{:?}", seen[1]);
+    assert!(!err.contains("on the engine at"), "{err}");
+}
+
+/// The endpoint an unpinned adapter answers on is the one the docker CLI
+/// resolves now, asked of the CLI itself; an answer that names no single
+/// endpoint is an error, not a guess. A pinned adapter answers with its
+/// own, asking nothing.
+#[test]
+fn the_docker_endpoint_is_the_one_the_cli_resolves_now() {
+    let (docker, cli) = recorded(vec![saying(0, "unix:///var/run/docker.sock\n", "")]);
+    assert_eq!(
+        docker.endpoint().unwrap().as_deref(),
+        Some("unix:///var/run/docker.sock")
+    );
+    assert_eq!(
+        cli.lines(),
+        ["docker context inspect --format {{.Endpoints.docker.Host}}"]
+    );
+
+    for answer in [
+        saying(0, "\n", ""),
+        saying(0, "a b\n", ""),
+        saying(1, "", "no context"),
+    ] {
+        let (docker, _) = recorded(vec![answer]);
+        assert!(docker.endpoint().is_err());
+    }
+
+    let (docker, cli) = recorded(Vec::new());
+    let pinned = docker.at("tcp://10.0.0.2:2376").unwrap();
+    assert_eq!(
+        pinned.endpoint().unwrap().as_deref(),
+        Some("tcp://10.0.0.2:2376")
+    );
+    assert!(cli.lines().is_empty());
+}
+
+const ORB: &str = "unix:///orbstack.sock";
+const DESKTOP: &str = "unix:///desktop.sock";
+
+/// Two engines behind one machine, as on 2026-12-03: the slot lifted on
+/// OrbStack, whose container runs, and Docker Desktop, which knows nothing
+/// of it. The machine points at OrbStack.
+fn two_engines() -> (
+    std::sync::Arc<FakeEngine>,
+    std::sync::Arc<FakeEngine>,
+    std::sync::Arc<FakeEngine>,
+) {
+    let orb = std::sync::Arc::new(
+        FakeEngine::default()
+            .with_liveness("c-agent", Liveness::Running)
+            .with_exec(ExecOutput {
+                status: 0,
+                stdout: "nunki-run-running\n".into(),
+                stderr: String::new(),
+            }),
+    );
+    let desktop = std::sync::Arc::new(FakeEngine::default());
+    let machine = std::sync::Arc::new(
+        FakeEngine::default()
+            .answering_at(ORB)
+            .with_engine_at(ORB, orb.clone())
+            .with_engine_at(DESKTOP, desktop.clone()),
+    );
+    (machine, orb, desktop)
+}
+
+fn routed(machine: &std::sync::Arc<FakeEngine>, dir: &Path) -> nunki::engine::routed::Routed {
+    nunki::engine::routed::Routed::new(machine.clone(), dir.to_path_buf())
+}
+
+/// The lift records the endpoint the machine pointed at, in nunki's own
+/// state; every later call about that slot goes there, whatever the machine
+/// points at by then. A project never lifted goes where the machine points.
+/// Taken down whole, a project forgets its record, and its next lift
+/// resolves anew.
+#[test]
+fn a_slot_is_asked_about_on_the_engine_it_was_lifted_on_whatever_the_context_says_by_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("engines");
+    let (machine, orb, desktop) = two_engines();
+    let engine = routed(&machine, &records);
+
+    engine.up(&file(), "nunki-s-one").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(records.join("nunki-s-one")).unwrap(),
+        format!("{ORB}\n")
+    );
+
+    // Docker Desktop makes itself the current context.
+    machine.now_at(Some(DESKTOP));
+    assert_eq!(
+        engine.liveness("nunki-s-one", "c-agent").unwrap(),
+        Liveness::Running
+    );
+    engine
+        .exec(&file(), "nunki-s-one", "agent", &["true".into()])
+        .unwrap();
+    engine.containers("nunki-s-one").unwrap();
+    engine.stop(&file(), "nunki-s-one", &["agent"]).unwrap();
+    engine.remove("nunki-s-one", &["c-old".into()]).unwrap();
+    engine.remove_volume("nunki-s-one", "v").unwrap();
+    engine.up(&file(), "nunki-s-one").unwrap();
+    assert!(desktop.calls().is_empty(), "{:?}", desktop.calls());
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+    assert_eq!(
+        orb.calls(),
+        [
+            Call::Up("nunki-s-one".into()),
+            Call::Liveness("c-agent".into()),
+            Call::Exec("nunki-s-one".into(), "agent".into(), vec!["true".into()]),
+            Call::Containers("nunki-s-one".into()),
+            Call::Stop("nunki-s-one".into(), vec!["agent".into()]),
+            Call::Remove(vec!["c-old".into()]),
+            Call::RemoveVolume("v".into()),
+            Call::Up("nunki-s-one".into()),
+        ]
+    );
+
+    // Another slot, never lifted: wherever the machine points.
+    engine.containers("nunki-s-two").unwrap();
+    assert_eq!(machine.calls(), [Call::Containers("nunki-s-two".into())]);
+
+    // Taken down whole: forgotten, and lifted again where the machine
+    // points now.
+    engine.down(&file(), "nunki-s-one", true).unwrap();
+    assert_eq!(
+        orb.calls().last(),
+        Some(&Call::Down("nunki-s-one".into(), true))
+    );
+    assert!(!records.join("nunki-s-one").exists());
+    engine.up(&file(), "nunki-s-one").unwrap();
+    assert_eq!(desktop.calls(), [Call::Up("nunki-s-one".into())]);
+    assert_eq!(
+        std::fs::read_to_string(records.join("nunki-s-one")).unwrap(),
+        format!("{DESKTOP}\n")
+    );
+}
+
+/// The incident itself, through the check `nunki verify` makes: a run
+/// lifted on OrbStack is still found alive once Docker Desktop is the
+/// current context. And when the engine it was lifted on does not answer,
+/// the answer is "I do not know", naming that engine — never "gone".
+#[test]
+fn a_run_is_found_where_it_was_lifted_and_an_engine_that_does_not_answer_is_unknown_never_gone() {
+    use nunki::harness::spawn::{Presence, Spawned, Spawner};
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("engines");
+    let (machine, _orb, _desktop) = two_engines();
+    let engine = std::sync::Arc::new(routed(&machine, &records));
+    engine.up(&file(), "nunki-s-one").unwrap();
+    machine.now_at(Some(DESKTOP));
+    let run = Spawned {
+        pid: Some(41),
+        container: "c-agent".into(),
+    };
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        engine.clone(),
+        file(),
+        "nunki-s-one",
+        nunki::compose::AGENT_SERVICE,
+    );
+    assert_eq!(spawner.alive(&run).unwrap(), Presence::Running);
+
+    // Unrouted, the same question asked of the current context is the
+    // incident: Docker Desktop does not know the container.
+    let unrouted = nunki::engine::spawn::ContainerSpawner::new(
+        machine.at(DESKTOP).unwrap(),
+        file(),
+        "nunki-s-one",
+        nunki::compose::AGENT_SERVICE,
+    );
+    assert!(matches!(
+        unrouted.alive(&run).unwrap(),
+        Presence::Vanished(_)
+    ));
+
+    // OrbStack stops answering.
+    let silent = std::sync::Arc::new(FakeEngine::default().with_unanswered("c-agent"));
+    let machine = std::sync::Arc::new(
+        FakeEngine::default()
+            .answering_at(DESKTOP)
+            .with_engine_at(ORB, silent),
+    );
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        std::sync::Arc::new(routed(&machine, &records)),
+        file(),
+        "nunki-s-one",
+        nunki::compose::AGENT_SERVICE,
+    );
+    match spawner.alive(&run).unwrap() {
+        Presence::Unknown(why) => assert!(why.contains(ORB), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Nothing answers at that endpoint at all.
+    let machine = std::sync::Arc::new(FakeEngine::default().answering_at(DESKTOP));
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        std::sync::Arc::new(routed(&machine, &records)),
+        file(),
+        "nunki-s-one",
+        nunki::compose::AGENT_SERVICE,
+    );
+    match spawner.alive(&run).unwrap() {
+        Presence::Unknown(why) => assert!(why.contains(ORB), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Whatever way a call on it fails, the failure names that engine.
+    let refusing = std::sync::Arc::new(FakeEngine::default().failing_stop("daemon gone"));
+    let unwritable = std::sync::Arc::new(
+        FakeEngine::default().writing_on_stop(&dir.path().join("no/such/dir/file"), "x"),
+    );
+    for pinned in [refusing, unwritable] {
+        let machine = std::sync::Arc::new(
+            FakeEngine::default()
+                .answering_at(DESKTOP)
+                .with_engine_at(ORB, pinned),
+        );
+        let err = routed(&machine, &records)
+            .stop(&file(), "nunki-s-one", &["agent"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("on the engine at {ORB}")), "{err}");
+    }
+}
+
+/// A record that cannot be read is an error, never a reason to ask the
+/// engine the machine points at; neither is one naming no single endpoint.
+/// An engine that cannot say where it answers lifts nothing; one with no
+/// such notion lifts unrecorded, as before. A command line nunki would
+/// hand on for a slot it cannot place is one that fails, saying why.
+#[test]
+fn a_slot_nunki_cannot_place_is_never_sent_to_the_current_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("engines");
+    let (machine, _, _) = two_engines();
+    let engine = routed(&machine, &records);
+
+    std::fs::create_dir_all(records.join("nunki-s-dir")).unwrap();
+    std::fs::write(records.join("nunki-s-two"), "one two\n").unwrap();
+    std::fs::write(records.join("nunki-s-empty"), "\n").unwrap();
+    for project in ["nunki-s-dir", "nunki-s-two", "nunki-s-empty"] {
+        assert!(engine.liveness(project, "c").is_err(), "{project}");
+        assert!(engine.up(&file(), project).is_err(), "{project}");
+        let refused = engine.stopping(project, "c");
+        assert_eq!(refused.program, "sh", "{refused:?}");
+        let out = std::process::Command::new(&refused.program)
+            .args(&refused.args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(project),
+            "{out:?}"
+        );
+    }
+    assert!(machine.calls().is_empty(), "{:?}", machine.calls());
+    for illegal in ["../x", "a/b", "", "-x", "UPPER"] {
+        assert!(engine.liveness(illegal, "c").is_err(), "{illegal:?}");
+    }
+
+    let unsure = std::sync::Arc::new(FakeEngine::default().with_endpoint_unknown("no context"));
+    let engine = routed(&unsure, &records);
+    assert!(engine.up(&file(), "nunki-s-new").is_err());
+    assert!(unsure.calls().is_empty(), "{:?}", unsure.calls());
+    assert!(!records.join("nunki-s-new").exists());
+
+    let local_like = std::sync::Arc::new(FakeEngine::default());
+    let engine = routed(&local_like, &records);
+    engine.up(&file(), "nunki-s-new").unwrap();
+    assert_eq!(local_like.calls(), [Call::Up("nunki-s-new".into())]);
+    assert!(!records.join("nunki-s-new").exists());
+}
+
+/// The incident of 2026-12-03, on a real engine: a slot lifted on the engine
+/// the docker CLI pointed at is still found alive once `DOCKER_HOST` and
+/// `DOCKER_CONTEXT` point somewhere that does not exist, because every
+/// call goes to the endpoint recorded at the lift. And when that recorded
+/// endpoint itself does not answer, the answer is "I do not know", naming
+/// it — never "gone".
+///
+/// It changes this process's environment, as a human switching context
+/// changes the shell's: run it alone, by name.
+#[test]
+#[ignore = "lifts real containers and changes the process environment; run by hand, alone"]
+fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves() {
+    use nunki::harness::spawn::{Presence, Spawned, Spawner};
+    let slot = "routedlive";
+    let project =
+        nunki::compose::project_name("11111111-2222-4333-8444-555555555555", slot).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let context = dir.path().join("firewall");
+    std::fs::create_dir_all(&context).unwrap();
+    nunki::firewall::materialise(&context).unwrap();
+    assert!(
+        std::process::Command::new("docker")
+            .args(["build", "-q", "-t", "nunki/firewall:test"])
+            .arg(&context)
+            .status()
+            .expect("docker is on the path")
+            .success()
+    );
+    let file = write_profile(dir.path(), slot, nunki::harness::Role::Coder, "mission.yml");
+
+    let records = dir.path().join("engines");
+    let docker: std::sync::Arc<dyn Engine> = std::sync::Arc::new(Docker::real());
+    let endpoint = docker
+        .endpoint()
+        .unwrap()
+        .expect("the docker CLI names an endpoint");
+    println!("lifted on {endpoint}");
+    let lifted_on = docker.at(&endpoint).unwrap();
+    let _ = lifted_on.down(&file, &project, true);
+    let down = common::taken_down(lifted_on.clone(), &[&file], &project);
+    let engine = std::sync::Arc::new(nunki::engine::routed::Routed::new(
+        docker.clone(),
+        records.clone(),
+    ));
+    engine.up(&file, &project).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(records.join(&project))
+            .unwrap()
+            .trim(),
+        endpoint
+    );
+    let agent = engine
+        .container_of(&file, &project, nunki::compose::AGENT_SERVICE)
+        .unwrap()
+        .expect("the agent has a container");
+    let run = Spawned {
+        pid: Some(1),
+        container: agent.clone(),
+    };
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        engine.clone(),
+        file.clone(),
+        &project,
+        nunki::compose::AGENT_SERVICE,
+    );
+
+    // The machine's configuration moves to engines that do not exist.
+    let before: Vec<(&str, Option<String>)> = ["DOCKER_HOST", "DOCKER_CONTEXT"]
+        .iter()
+        .map(|k| (*k, std::env::var(k).ok()))
+        .collect();
+    let set = |key: &str, value: Option<&str>| {
+        // SAFETY: this test is run alone, by name (its `ignore` says so);
+        // no other thread of this process reads the environment meanwhile.
+        unsafe {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    };
+    for (key, value) in [
+        ("DOCKER_HOST", "unix:///nowhere/docker.sock"),
+        ("DOCKER_CONTEXT", "nunki-no-such-context"),
+    ] {
+        set(key, Some(value));
+        // Unrouted, the docker CLI goes where it is told and cannot answer.
+        assert!(
+            docker.liveness(&project, &agent).is_err(),
+            "{key} did not move the docker CLI, and this test proves nothing"
+        );
+        assert_eq!(
+            engine.liveness(&project, &agent).unwrap(),
+            Liveness::Running,
+            "with {key} moved"
+        );
+        assert_eq!(spawner.alive(&run).unwrap(), Presence::Running, "{key}");
+        set(key, None);
+    }
+
+    // The recorded engine itself stops answering: unknown, and named.
+    let gone = "unix:///nowhere/recorded.sock";
+    std::fs::write(records.join(&project), format!("{gone}\n")).unwrap();
+    assert!(engine.liveness(&project, &agent).is_err());
+    match spawner.alive(&run).unwrap() {
+        Presence::Unknown(why) => assert!(why.contains(gone), "{why}"),
+        other => panic!("{other:?}: an engine that does not answer read as an answer"),
+    }
+
+    for (key, value) in before {
+        set(key, value.as_deref());
+    }
+    down.now().unwrap();
 }
