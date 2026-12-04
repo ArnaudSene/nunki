@@ -4261,3 +4261,293 @@ fn a_framing_value_is_new_each_time_and_fits_in_a_name() {
         assert!(value.chars().all(|c| c.is_ascii_hexdigit()), "{value}");
     }
 }
+
+/// A project whose `repo` is cloned on `dev` from an `upstream` of its own,
+/// both in `dir`, each with one commit, level with each other.
+fn with_origin(dir: &Path) -> (Project, PathBuf) {
+    let project = project(dir);
+    let upstream = dir.join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "dev"]);
+    commit(&upstream, "the base");
+    git(
+        dir,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "dev",
+            upstream.to_str().unwrap(),
+            project.root.to_str().unwrap(),
+        ],
+    );
+    (project, upstream)
+}
+
+/// One commit in `at`, as a stranger to the machine's configuration.
+fn commit(at: &Path, message: &str) -> String {
+    git(
+        at,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            message,
+        ],
+    );
+    git(at, &["rev-parse", "HEAD"])
+}
+
+/// The project's `dev` strictly behind `origin/dev`, as fetched: what the
+/// mission of 2026-12-04 started from, three merges late.
+fn behind(dir: &Path) -> (Project, String, String) {
+    let (project, upstream) = with_origin(dir);
+    let local = git(&project.root, &["rev-parse", "dev"]);
+    commit(&upstream, "merged since");
+    commit(&upstream, "merged since, again");
+    let remote = commit(&upstream, "merged since, a third time");
+    git(&project.root, &["fetch", "-q", "origin"]);
+    (project, local, remote)
+}
+
+fn started_on_a_header(project: &Project) -> run::RunError {
+    std::fs::create_dir_all(project.hq_root.join("locks")).unwrap();
+    nunki::mission::dir::create(
+        &project.hq_root,
+        "m1",
+        &header_with(nunki::mission::Integration::None {
+            reason: "none".to_string(),
+        }),
+        "",
+    )
+    .unwrap();
+    let slot = nunki::slot::Slot {
+        name: "one".to_string(),
+        tree: project.root.parent().unwrap().join("slot"),
+    };
+    let engine: std::sync::Arc<dyn nunki::engine::Engine> =
+        std::sync::Arc::new(nunki::engine::fake::FakeEngine::default());
+    run::start(project, "m1", &slot, engine, "docker").unwrap_err()
+}
+
+/// Strictly behind `origin/<base>` as last fetched, the mission does not
+/// start: it names both commits and the command that brings the base up to
+/// date — and that command does.
+#[test]
+fn a_base_behind_its_remote_tracking_ref_refuses_to_start_and_says_how_to_bring_it_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, local, remote) = behind(dir.path());
+    // The project's checkout is elsewhere, so `dev` is fetched into.
+    git(&project.root, &["checkout", "-q", "-b", "elsewhere"]);
+
+    let err = started_on_a_header(&project);
+    match &err {
+        run::RunError::BaseBehind(refused) => {
+            assert_eq!(
+                (&refused.local, &refused.remote, refused.behind),
+                (&local, &remote, 3)
+            );
+            assert_eq!(refused.how, "git fetch origin dev:dev");
+        }
+        other => panic!("{other}"),
+    }
+    let said = err.to_string();
+    assert!(said.contains(&local[..12]), "{said}");
+    assert!(said.contains(&remote[..12]), "{said}");
+    assert!(said.contains("3 commit(s) behind origin/dev"), "{said}");
+    assert!(said.contains("`git fetch origin dev:dev`"), "{said}");
+    assert!(
+        said.contains("`nunki mission start m1 --slot one`"),
+        "{said}"
+    );
+    // Nothing recorded: the mission can be started once the base is up.
+    assert!(
+        nunki::state::Store::open(&project.hq_root)
+            .unwrap()
+            .load("m1")
+            .is_err()
+    );
+
+    git(&project.root, &["fetch", "-q", "origin", "dev:dev"]);
+    assert_eq!(
+        nunki::git::against_origin(&project.root, "dev"),
+        nunki::git::AgainstOrigin::Level { at: remote }
+    );
+}
+
+/// With the base checked out, `git fetch` would refuse to write into it:
+/// the command named is `git pull`, and it does bring the base up.
+#[test]
+fn a_base_behind_and_checked_out_is_brought_up_with_a_pull() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, _, remote) = behind(dir.path());
+
+    match nunki::run::base_not_behind(&project, "m1", "one", "dev") {
+        Err(run::RunError::BaseBehind(refused)) => assert_eq!(refused.how, "git pull"),
+        other => panic!("{other:?}"),
+    }
+    let said = run::compared_said("dev", &nunki::git::against_origin(&project.root, "dev"));
+    assert!(said.contains("is 3 commit(s) behind origin/dev"), "{said}");
+    assert!(said.contains(&remote[..12]), "{said}");
+    git(&project.root, &["pull", "-q"]);
+    assert_eq!(
+        nunki::git::against_origin(&project.root, "dev"),
+        nunki::git::AgainstOrigin::Level { at: remote }
+    );
+}
+
+/// Ahead of `origin/<base>`: work the human has not pushed, and theirs to
+/// start from. The mission is not refused for it, and the line says so.
+#[test]
+fn a_base_ahead_of_its_remote_tracking_ref_starts_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, upstream) = with_origin(dir.path());
+    let remote = git(&upstream, &["rev-parse", "dev"]);
+    commit(&project.root, "not pushed yet");
+    let local = commit(&project.root, "not pushed either");
+
+    let compared = run::base_not_behind(&project, "m1", "one", "dev").unwrap();
+    assert_eq!(
+        compared,
+        nunki::git::AgainstOrigin::Ahead {
+            local: local.clone(),
+            remote: remote.clone(),
+            ahead: 2
+        }
+    );
+    let said = run::compared_said("dev", &compared);
+    assert!(said.contains("2 commit(s) ahead of origin/dev"), "{said}");
+    assert!(
+        said.contains(&local[..12]) && said.contains(&remote[..12]),
+        "{said}"
+    );
+    assert!(!said.contains('\n'), "{said}");
+    // Past the check: what stops this start is the account nobody declared.
+    let err = started_on_a_header(&project);
+    assert!(matches!(err, run::RunError::Account(_)), "{err}");
+}
+
+/// Diverged: each holds commits the other does not. Started, and said.
+#[test]
+fn a_base_diverged_from_its_remote_tracking_ref_starts_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, upstream) = with_origin(dir.path());
+    commit(&upstream, "merged since");
+    let remote = commit(&upstream, "merged since, again");
+    git(&project.root, &["fetch", "-q", "origin"]);
+    let local = commit(&project.root, "not pushed yet");
+
+    let compared = run::base_not_behind(&project, "m1", "one", "dev").unwrap();
+    assert_eq!(
+        compared,
+        nunki::git::AgainstOrigin::Diverged {
+            local,
+            remote,
+            ahead: 1,
+            behind: 2
+        }
+    );
+    let said = run::compared_said("dev", &compared);
+    assert!(
+        said.contains("have diverged, 1 and 2 commit(s) apart"),
+        "{said}"
+    );
+    assert!(!said.contains('\n'), "{said}");
+    let err = started_on_a_header(&project);
+    assert!(matches!(err, run::RunError::Account(_)), "{err}");
+}
+
+/// A project with no `origin`, or whose `origin/<base>` was never fetched,
+/// has nothing to compare against. That is legitimate: it starts, and the
+/// line says nunki could not compare, and why.
+#[test]
+fn a_base_with_nothing_to_compare_against_starts_and_says_nunki_could_not_compare() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    std::fs::create_dir_all(&project.root).unwrap();
+    git(&project.root, &["init", "-q", "-b", "dev"]);
+    commit(&project.root, "the base");
+    // A remote under another name, and a ref an `origin` removed since left
+    // behind: neither is an `origin` to compare against.
+    git(&project.root, &["remote", "add", "upstream", "/nowhere"]);
+    let left = commit(&project.root, "ahead of the leftover");
+    git(
+        &project.root,
+        &[
+            "update-ref",
+            "refs/remotes/origin/dev",
+            &format!("{left}~1"),
+        ],
+    );
+
+    let compared = run::base_not_behind(&project, "m1", "one", "dev").unwrap();
+    assert_eq!(
+        compared,
+        nunki::git::AgainstOrigin::Uncompared {
+            why: "the project has no remote named origin".to_string()
+        }
+    );
+    let said = run::compared_said("dev", &compared);
+    assert!(said.starts_with("nunki could not compare the project's dev with origin/dev (the project has no remote named origin)"), "{said}");
+    let err = started_on_a_header(&project);
+    assert!(matches!(err, run::RunError::Account(_)), "{err}");
+
+    // An origin, never fetched: no remote-tracking ref for the base.
+    git(
+        &project.root,
+        &["update-ref", "-d", "refs/remotes/origin/dev"],
+    );
+    let upstream = dir.path().join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "dev"]);
+    git(
+        &project.root,
+        &["remote", "add", "origin", upstream.to_str().unwrap()],
+    );
+    match run::base_not_behind(&project, "m1", "one", "dev").unwrap() {
+        nunki::git::AgainstOrigin::Uncompared { why } => {
+            assert!(why.contains("refs/remotes/origin/dev"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Level with `origin/<base>`, and only the exact ref is read: a branch
+/// `origin/dev/x` beside it is not `origin/dev`, and no base of that name
+/// locally is nothing to compare.
+#[test]
+fn a_base_level_with_its_remote_tracking_ref_is_compared_on_the_exact_refs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, upstream) = with_origin(dir.path());
+    let at = git(&project.root, &["rev-parse", "dev"]);
+    assert_eq!(
+        nunki::git::against_origin(&project.root, "dev"),
+        nunki::git::AgainstOrigin::Level { at: at.clone() }
+    );
+    assert!(
+        run::compared_said("dev", &nunki::git::AgainstOrigin::Level { at: at.clone() })
+            .contains(&format!("is origin/dev's, {}", &at[..12]))
+    );
+
+    git(&upstream, &["checkout", "-q", "-b", "next/x"]);
+    commit(&upstream, "on a branch under next/");
+    git(&project.root, &["fetch", "-q", "origin"]);
+    git(&project.root, &["branch", "-q", "next", "dev"]);
+    match nunki::git::against_origin(&project.root, "next") {
+        nunki::git::AgainstOrigin::Uncompared { why } => {
+            assert!(why.contains("refs/remotes/origin/next"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+    match nunki::git::against_origin(&project.root, "nowhere") {
+        nunki::git::AgainstOrigin::Uncompared { why } => {
+            assert_eq!(why, "the project has no branch nowhere")
+        }
+        other => panic!("{other:?}"),
+    }
+}

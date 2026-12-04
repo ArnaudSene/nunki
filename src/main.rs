@@ -2251,6 +2251,10 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                 Ok(started) => {
                     let state = started.state;
                     println!("mission {id} started in slot {}", state.slot);
+                    println!(
+                        "origin  {}",
+                        nunki::run::compared_said(&state.flow.header().base, &started.compared)
+                    );
                     if let Some(brought) = &started.base {
                         println!(
                             "base    {}",

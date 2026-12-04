@@ -282,6 +282,122 @@ pub fn head_of(at: &Path, branch: &str) -> Result<String, GitError> {
     run(at, &["rev-parse", &format!("{branch}^{{commit}}")])
 }
 
+/// How the human's own `<base>` stands against `refs/remotes/origin/<base>`,
+/// as their repository last fetched it ([`against_origin`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgainstOrigin {
+    /// Both on the same commit.
+    Level { at: String },
+    /// The remote-tracking ref holds `behind` commits the local branch does
+    /// not, and the local branch none of its own.
+    Behind {
+        local: String,
+        remote: String,
+        behind: u64,
+    },
+    /// The local branch holds `ahead` commits the remote-tracking ref does
+    /// not, and lacks none of its.
+    Ahead {
+        local: String,
+        remote: String,
+        ahead: u64,
+    },
+    /// Each holds commits the other does not.
+    Diverged {
+        local: String,
+        remote: String,
+        ahead: u64,
+        behind: u64,
+    },
+    /// Nothing to compare, or the comparison could not be made: `why` says
+    /// which. Not a refusal — a project with no remote is legitimate.
+    Uncompared { why: String },
+}
+
+/// Compare the human's `<base>` with its remote-tracking ref in the
+/// repository at `root`, **as last fetched**: nothing is fetched, and
+/// nothing is written in that repository — `nunki` reads its refs and
+/// counts commits, no more.
+pub fn against_origin(root: &Path, base: &str) -> AgainstOrigin {
+    let uncompared = |why: String| AgainstOrigin::Uncompared { why };
+    let remotes = match run(root, &["remote"]) {
+        Ok(remotes) => remotes,
+        Err(e) => return uncompared(format!("git could not list its remotes: {e}")),
+    };
+    if !remotes.lines().any(|r| r.trim() == "origin") {
+        return uncompared("the project has no remote named origin".to_string());
+    }
+    let local_ref = format!("refs/heads/{base}");
+    let remote_ref = format!("refs/remotes/origin/{base}");
+    let local = match one_ref(root, &local_ref) {
+        Ok(Some(id)) => id,
+        Ok(None) => return uncompared(format!("the project has no branch {base}")),
+        Err(e) => return uncompared(format!("git could not read {local_ref}: {e}")),
+    };
+    let remote = match one_ref(root, &remote_ref) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return uncompared(format!(
+                "the project has no {remote_ref}: origin/{base} was never fetched"
+            ));
+        }
+        Err(e) => return uncompared(format!("git could not read {remote_ref}: {e}")),
+    };
+    let range = format!("{local}...{remote}");
+    let counted = match run(root, &["rev-list", "--left-right", "--count", &range]) {
+        Ok(counted) => counted,
+        Err(e) => return uncompared(format!("git could not count {range}: {e}")),
+    };
+    let mut counts = counted.split_whitespace().map(str::parse::<u64>);
+    let (ahead, behind) = match (counts.next(), counts.next(), counts.next()) {
+        (Some(Ok(ahead)), Some(Ok(behind)), None) => (ahead, behind),
+        _ => return uncompared(format!("git counted {range} as {counted:?}")),
+    };
+    match (ahead, behind) {
+        (0, 0) => AgainstOrigin::Level { at: local },
+        (0, behind) => AgainstOrigin::Behind {
+            local,
+            remote,
+            behind,
+        },
+        (ahead, 0) => AgainstOrigin::Ahead {
+            local,
+            remote,
+            ahead,
+        },
+        (ahead, behind) => AgainstOrigin::Diverged {
+            local,
+            remote,
+            ahead,
+            behind,
+        },
+    }
+}
+
+/// The commit the ref named exactly `name` points at, `None` when there is
+/// no such ref. `for-each-ref` rather than `rev-parse`, so that an absent
+/// ref is an empty answer and not a failure that would read like one, and
+/// filtered on the whole name because its pattern also matches `name/…`.
+fn one_ref(root: &Path, name: &str) -> Result<Option<String>, GitError> {
+    let listed = run(
+        root,
+        &["for-each-ref", "--format=%(objectname) %(refname)", name],
+    )?;
+    let Some(pointed) = listed
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .find(|(_, refname)| *refname == name)
+        .map(|(id, _)| id.to_string())
+    else {
+        return Ok(None);
+    };
+    run(
+        root,
+        &["rev-parse", "--verify", &format!("{pointed}^{{commit}}")],
+    )
+    .map(Some)
+}
+
 /// Git on the slot at `tree`, from the host: [`SlotGit::run`].
 pub fn on_slot(tree: &Path, args: &[&str]) -> Result<String, GitError> {
     SlotGit::open(tree)?.run(args)

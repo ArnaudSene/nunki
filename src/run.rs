@@ -265,6 +265,42 @@ pub enum RunError {
     NotApprovedAtStart(Box<UnapprovedAtStart>),
     #[error("{0} is not a profile nunki can read back ({1}) — the next launch writes it again")]
     ProfileUnreadable(PathBuf, String),
+    /// The project's `<base>` is strictly behind `origin/<base>` as last
+    /// fetched: a mission started now would start from an old base. Boxed,
+    /// as [`RunError::NotApprovedAtStart`] is, for the size of what it says.
+    #[error("{0}")]
+    BaseBehind(Box<BaseBehind>),
+}
+
+/// A mission refused at its start because the project's base is behind
+/// `origin/<base>`: what [`RunError::BaseBehind`] says.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "mission {id} was not started: the project's {base} is at {}, {behind} commit(s) \
+     behind origin/{base} at {}, as the project last fetched it, and the mission would start \
+     from the old base. `{how}` in {root} brings {base} up to date (nunki fetches \
+     nothing), then `nunki mission start {id} --slot {slot}` starts it. Nothing was launched \
+     or recorded",
+    short(local),
+    short(remote),
+    root = root.display()
+)]
+pub struct BaseBehind {
+    pub id: String,
+    pub slot: String,
+    pub base: String,
+    pub local: String,
+    pub remote: String,
+    pub behind: u64,
+    pub root: PathBuf,
+    /// The command that brings `base` up to date: `git pull` when it is
+    /// checked out, `git fetch origin <base>:<base>` otherwise.
+    pub how: String,
+}
+
+/// A commit, as a line a human reads names it.
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 /// A mission whose integrator or security agent would find the project's
@@ -410,6 +446,9 @@ pub struct Started {
     /// The slot's base branch, brought to the project's base when the
     /// mission's branch was made ([`branch`]).
     pub base: Option<git::Brought>,
+    /// How the project's own base stood against `origin/<base>` when the
+    /// mission started ([`base_not_behind`]), for `mission start` to say.
+    pub compared: git::AgainstOrigin,
 }
 
 /// Start the mission's first run: the coder, on its first lot.
@@ -434,6 +473,9 @@ pub fn start(
     // bounds or the lots (SPEC 4.1).
     let header = mission_dir::read_header(&project.hq_root, id)?;
     let paths = Paths::of(&project.hq_root, id);
+
+    // Before the slot is branched: a refusal here leaves everything as it was.
+    let compared = base_not_behind(project, id, &slot.name, &header.base)?;
 
     let brought = approved_at_start(project, id, slot, &header)?;
 
@@ -494,7 +536,101 @@ pub fn start(
         state,
         // When the check above made the branch, the launch found it made.
         base: brought.or(launched.base),
+        compared,
     })
+}
+
+/// Refuse to start a mission from a base the project's own remote-tracking
+/// ref has moved past (SPEC 4.2, "Une mission part d'une base fraîche").
+///
+/// The slot branches from the project's local `<base>` ([`branch`]). On
+/// 2026-12-04 that was three merges behind `origin/dev`, `mission start`
+/// said the slot's `dev` was already the project's — true, and beside the
+/// point — and the mission started on the old base.
+///
+/// Compared as the project last fetched it ([`git::against_origin`]):
+/// `nunki` does not write into the project's repository and does not reach
+/// the network. Only strictly behind refuses. Ahead or diverged is work the
+/// human has not pushed, and starting from it is their call; no remote, or
+/// nothing fetched, is a project with nothing to compare against. Those
+/// start, and [`compared_said`] says which.
+pub fn base_not_behind(
+    project: &Project,
+    id: &str,
+    slot: &str,
+    base: &str,
+) -> Result<git::AgainstOrigin, RunError> {
+    match git::against_origin(&project.root, base) {
+        git::AgainstOrigin::Behind {
+            local,
+            remote,
+            behind,
+        } => {
+            let checked_out = git::current_branch(&project.root).is_ok_and(|b| b == base);
+            let how = if checked_out {
+                "git pull".to_string()
+            } else {
+                format!("git fetch origin {base}:{base}")
+            };
+            Err(RunError::BaseBehind(Box::new(BaseBehind {
+                id: id.to_string(),
+                slot: slot.to_string(),
+                base: base.to_string(),
+                local,
+                remote,
+                behind,
+                root: project.root.clone(),
+                how,
+            })))
+        }
+        compared => Ok(compared),
+    }
+}
+
+/// What `nunki mission start` says of the project's base against
+/// `origin/<base>`, in one line.
+pub fn compared_said(base: &str, compared: &git::AgainstOrigin) -> String {
+    match compared {
+        git::AgainstOrigin::Level { at } => format!(
+            "the project's {base} is origin/{base}'s, {}, as last fetched",
+            short(at)
+        ),
+        git::AgainstOrigin::Behind {
+            local,
+            remote,
+            behind,
+        } => format!(
+            "the project's {base}, {}, is {behind} commit(s) behind origin/{base}, {}, as last \
+             fetched",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Ahead {
+            local,
+            remote,
+            ahead,
+        } => format!(
+            "the project's {base}, {}, is {ahead} commit(s) ahead of origin/{base}, {}, as last \
+             fetched: the mission starts from the project's",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Diverged {
+            local,
+            remote,
+            ahead,
+            behind,
+        } => format!(
+            "the project's {base}, {}, and origin/{base}, {}, have diverged, {ahead} and \
+             {behind} commit(s) apart as last fetched: the mission starts from the project's",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Uncompared { why } => format!(
+            "nunki could not compare the project's {base} with origin/{base} ({why}): the \
+             mission starts from the project's"
+        ),
+    }
 }
 
 /// Refuse to start a mission whose integrator or security agent would find

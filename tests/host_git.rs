@@ -1021,6 +1021,12 @@ fn no_plain_git_runs_on_a_slot() {
             "src/push.rs",
             "crate::git::run(&project.root, &[\"remote\", \"get-url\", REMOTE])",
         ),
+        // `mission start`, in the human's repository: whether its base is
+        // checked out, for the command that brings it up to date.
+        (
+            "src/run.rs",
+            "let checked_out = git::current_branch(&project.root).is_ok_and(|b| b == base);",
+        ),
     ];
     let plain = [
         "git::run(",
