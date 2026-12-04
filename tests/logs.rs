@@ -110,6 +110,7 @@ impl World {
                 pushed: None,
                 updated_at: when.into(),
                 revision: 0,
+                framing: None,
             })
             .unwrap();
     }

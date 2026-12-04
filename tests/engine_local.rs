@@ -2036,3 +2036,12 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
     assert_eq!(ids, vec!["b"]);
     assert_eq!(after.last, before.last);
 }
+
+/// The local engine does not know a Compose project's volumes, and says so:
+/// an empty list would read as a slot with nothing to remove.
+#[test]
+fn the_local_engine_does_not_pretend_to_list_a_projects_volumes() {
+    let engine = nunki::engine::local::LocalEngine::new(&[]);
+    let err = nunki::engine::Engine::project_volumes(&engine, "nunki-abcd1234-one").unwrap_err();
+    assert!(err.to_string().contains("volume ls"), "{err}");
+}

@@ -543,6 +543,7 @@ fn write_profile(dir: &Path, slot: &str, role: nunki::harness::Role, name: &str)
             .unwrap(),
         )),
         prober: None,
+        start: None,
     };
 
     let path = dir.join(name);
@@ -1752,4 +1753,49 @@ fn a_bind_named_under_docker_desktops_prefix_is_still_found_where_it_lands() {
         up[0].mounts,
         vec![mounted("/work/tree", true), mounted("/work/mission", false)]
     );
+}
+
+/// A slot's volumes are listed by the labels Compose puts on what it
+/// creates: the project, and the name the profile declared, which is what
+/// tells nunki's own from the project services'. The engine's name, prefix
+/// and all, is what removes them.
+#[test]
+fn a_projects_volumes_are_listed_by_their_compose_labels() {
+    let (docker, cli) = recorded(vec![saying(
+        0,
+        "nunki-abcd1234-one_nunki-one-harness.m1.0123abcd4567.coder\tnunki-one-harness.m1.0123abcd4567.coder\n\
+         nunki-abcd1234-one_dbdata\tdbdata\n\
+         loose-volume\t\n",
+        "",
+    )]);
+    let listed = docker.project_volumes("nunki-abcd1234-one").unwrap();
+    assert_eq!(
+        cli.lines(),
+        [
+            "docker volume ls --filter label=com.docker.compose.project=nunki-abcd1234-one \
+             --format {{.Name}}\t{{.Label \"com.docker.compose.volume\"}}"
+        ]
+    );
+    assert_eq!(
+        listed,
+        [
+            nunki::engine::ProjectVolume {
+                name: "nunki-abcd1234-one_nunki-one-harness.m1.0123abcd4567.coder".into(),
+                key: "nunki-one-harness.m1.0123abcd4567.coder".into(),
+            },
+            nunki::engine::ProjectVolume {
+                name: "nunki-abcd1234-one_dbdata".into(),
+                key: "dbdata".into(),
+            },
+            // No label: its own name stands for the key.
+            nunki::engine::ProjectVolume {
+                name: "loose-volume".into(),
+                key: "loose-volume".into(),
+            },
+        ]
+    );
+
+    // An engine that does not answer is an error, not an empty slot.
+    let (docker, _) = recorded(vec![saying(1, "", "Cannot connect to the Docker daemon")]);
+    assert!(docker.project_volumes("nunki-abcd1234-one").is_err());
 }

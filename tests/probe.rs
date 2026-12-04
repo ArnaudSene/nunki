@@ -424,6 +424,7 @@ fn started(project: &Project, header: &nunki::mission::Header) {
             pushed: None,
             updated_at: String::new(),
             revision: 0,
+            framing: None,
         })
         .unwrap();
 }
@@ -574,6 +575,7 @@ fn live_a_system_profile_reaches_what_the_mission_declares_and_nothing_else() {
             pushed: None,
             updated_at: String::new(),
             revision: 0,
+            framing: None,
         })
         .unwrap();
 

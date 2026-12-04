@@ -890,6 +890,153 @@ impl SlotGit {
         Ok(())
     }
 
+    /// Rebuild the slot's git directory from what the mirror holds, which no
+    /// run writes: what a handover leaves for the next run's git
+    /// ([`crate::run::hand_tree`]).
+    ///
+    /// The agent's own git, in its container, reads everything the slot's
+    /// `.git` holds: hooks, configuration, replacement refs (loose or in
+    /// `packed-refs`), notes, an operation left in progress, `modules/`,
+    /// `worktrees/`, `shallow`, other branches, tags, a `HEAD` pointing
+    /// elsewhere, and object files rewritten in place under their old id.
+    /// git checks no object's hash when it reads it. So nothing of the old
+    /// directory is kept, and nothing is removed from a list of dangers.
+    /// The new one holds a closed list, each entry written by `nunki`:
+    ///
+    /// - `HEAD`, naming `branch`;
+    /// - `config`, from [`handed_config`]: the object format the mirror is
+    ///   in, the filesystem's booleans from the mirror's own configuration,
+    ///   and `origin` as the caller names it, never as the slot does;
+    /// - `objects/pack/`: one pack of every object reachable from the handed
+    ///   commit and from the base's tip, written by `pack-objects` from the
+    ///   mirror, whose objects were hashed when they were fetched;
+    /// - `refs/heads/<branch>`, at the commit the mirror holds for it;
+    /// - `refs/remotes/origin/<base>`, at what [`SlotGit::fetch_origin`]
+    ///   last fetched, when it fetched one: never what the slot's own
+    ///   remote-tracking ref says, which a run can move to shrink the diff a
+    ///   review reads;
+    /// - empty `refs/tags/`, `objects/info/`;
+    /// - the index, which [`SlotGit::reset_hard`] writes afterwards.
+    ///
+    /// Built beside the mirror, outside the tree, and moved into place: the
+    /// old directory is set aside first and removed once the new one stands.
+    pub fn rebuild_gitdir(&self, branch: &str, base: &str, origin: &Path) -> Result<(), GitError> {
+        for name in [branch, base] {
+            let mut git = host_git();
+            git.args(["check-ref-format", "--branch", name]);
+            finish(git, &["check-ref-format"], &self.at(), None)?;
+        }
+        let handed = self.run(&[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ])?;
+        self.refuse_gitlinks_at(&handed)?;
+        let base_tip = self.origin_branch(base);
+        let format = self.run(&["rev-parse", "--show-object-format"])?;
+        let boolean = |key: &str| {
+            self.run(&["config", "--bool", "--get", key])
+                .ok()
+                .and_then(|v| match v.as_str() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                })
+        };
+        let config = handed_config(
+            &format,
+            &Facts {
+                filemode: boolean("core.filemode"),
+                ignorecase: boolean("core.ignorecase"),
+                precomposeunicode: boolean("core.precomposeunicode"),
+            },
+            origin,
+        );
+
+        let beside = |what: &str| {
+            let name = self
+                .mirror
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "slot".into());
+            self.mirror
+                .with_file_name(format!("{name}.{what}-{}", unique()))
+        };
+        let staged = beside("gitdir");
+        let built = self.build_gitdir(&staged, branch, base, &handed, base_tip.as_deref(), &config);
+        if let Err(e) = built {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(e);
+        }
+        let old = beside("old");
+        std::fs::rename(&self.gitdir, &old).map_err(|e| GitError::Io(self.gitdir.clone(), e))?;
+        if let Err(e) = std::fs::rename(&staged, &self.gitdir) {
+            // Put the old one back rather than leave the slot with none.
+            let _ = std::fs::rename(&old, &self.gitdir);
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(GitError::Io(self.gitdir.clone(), e));
+        }
+        std::fs::remove_dir_all(&old).map_err(|e| GitError::Io(old, e))?;
+        self.forget_sync()?;
+        self.sync()
+    }
+
+    /// The new git directory of [`SlotGit::rebuild_gitdir`], at `dir`.
+    fn build_gitdir(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base: &str,
+        handed: &str,
+        base_tip: Option<&str>,
+        config: &[(String, String)],
+    ) -> Result<(), GitError> {
+        let io = |path: &Path| {
+            let path = path.to_path_buf();
+            move |e| GitError::Io(path, e)
+        };
+        for sub in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
+            let path = dir.join(sub);
+            std::fs::create_dir_all(&path).map_err(io(&path))?;
+        }
+        let write = |relative: &str, bytes: &[u8]| -> Result<(), GitError> {
+            let path = dir.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(io(parent))?;
+            }
+            std::fs::write(&path, bytes).map_err(io(&path))
+        };
+        write("HEAD", format!("ref: refs/heads/{branch}\n").as_bytes())?;
+        write(
+            &format!("refs/heads/{branch}"),
+            format!("{handed}\n").as_bytes(),
+        )?;
+        let mut tips = format!("{handed}\n");
+        if let Some(tip) = base_tip {
+            write(
+                &format!("refs/remotes/origin/{base}"),
+                format!("{tip}\n").as_bytes(),
+            )?;
+            tips.push_str(&format!("{tip}\n"));
+        }
+        let file = dir.join("config");
+        std::fs::write(&file, b"").map_err(io(&file))?;
+        for (key, value) in config {
+            let args = ["config", "--file"];
+            let mut git = host_git();
+            git.args(args)
+                .arg(&file)
+                .args([key.as_str(), value.as_str()]);
+            finish(git, &args, &self.at(), None)?;
+        }
+        let pack = dir.join("objects/pack/pack").display().to_string();
+        self.run_with_input(
+            &["pack-objects", "--revs", "--quiet", &pack],
+            tips.as_bytes(),
+        )?;
+        Ok(())
+    }
+
     /// Put the slot on its existing branch `branch`, carrying uncommitted
     /// changes the way `git checkout` does and refusing where it would.
     pub fn checkout(&self, branch: &str) -> Result<(), GitError> {
@@ -1714,6 +1861,64 @@ fn is_id(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What the filesystem under a slot is, as git found it when it made the
+/// mirror ([`SlotGit::rebuild_gitdir`]): read from the mirror's own
+/// configuration, which no run writes, never from the slot's. `None` where
+/// git wrote nothing, and then nothing is written either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub filemode: Option<bool>,
+    pub ignorecase: Option<bool>,
+    pub precomposeunicode: Option<bool>,
+}
+
+/// The configuration of a rebuilt slot ([`SlotGit::rebuild_gitdir`]): a
+/// closed list, each value nunki's.
+///
+/// - `core.repositoryformatversion`, and `extensions.objectformat` for a
+///   sha256 repository: what the mirror's object format requires;
+/// - `core.bare` and `core.logallrefupdates`, as a clone sets them;
+/// - `core.filemode`, `core.ignorecase` and `core.precomposeunicode`, as
+///   booleans, from [`Facts`]: without the last two, git misreads a tree on
+///   a case-insensitive or decomposing filesystem;
+/// - `remote.origin.url`, the human's repository as the caller names it,
+///   which no container holds, with the default refspec.
+///
+/// Nothing else: no hooks path, alias, filter, driver, include, editor,
+/// pager, helper, `fsmonitor` nor `sshCommand` can be in it.
+pub fn handed_config(format: &str, facts: &Facts, origin: &Path) -> Vec<(String, String)> {
+    let sha256 = format == "sha256";
+    let mut kept = vec![(
+        "core.repositoryformatversion".to_string(),
+        if sha256 { "1" } else { "0" }.to_string(),
+    )];
+    let flag = |b: bool| if b { "true" } else { "false" }.to_string();
+    kept.push((
+        "core.filemode".to_string(),
+        flag(facts.filemode.unwrap_or(true)),
+    ));
+    kept.push(("core.bare".to_string(), "false".to_string()));
+    kept.push(("core.logallrefupdates".to_string(), "true".to_string()));
+    if let Some(b) = facts.ignorecase {
+        kept.push(("core.ignorecase".to_string(), flag(b)));
+    }
+    if let Some(b) = facts.precomposeunicode {
+        kept.push(("core.precomposeunicode".to_string(), flag(b)));
+    }
+    if sha256 {
+        kept.push(("extensions.objectformat".to_string(), "sha256".to_string()));
+    }
+    kept.push((
+        "remote.origin.url".to_string(),
+        origin.display().to_string(),
+    ));
+    kept.push((
+        "remote.origin.fetch".to_string(),
+        "+refs/heads/*:refs/remotes/origin/*".to_string(),
+    ));
+    kept
 }
 
 #[cfg(test)]

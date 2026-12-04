@@ -95,6 +95,7 @@ fn plan(role: Role) -> Plan {
         perimeter,
         project_services: None,
         prober: None,
+        start: None,
     }
 }
 
@@ -1296,4 +1297,70 @@ fn the_mounts_from_under_the_home_are_below_it_and_are_written() {
             .all(|m| !m.starts_with(&format!("{HOME}:")) && !m.contains(nunki::forge::TOKEN_FILE)),
         "{mounts:?}"
     );
+}
+
+/// The directory the harness starts in is mounted read-only, and a plan
+/// that would start it in the tree, inside it or above it — on either side
+/// of the mount — is refused rather than lifted: from there, the tree's own
+/// configuration is what the harness reads (SPEC 4.3).
+#[test]
+fn the_harness_start_directory_is_read_only_and_never_the_tree() {
+    let host = PathBuf::from("/Users/h/.nunki/demo/hq/start/slot-1");
+    for role in Role::ALL {
+        let mut with = plan(role);
+        with.start = Some((host.clone(), PathBuf::from("/nunki/start")));
+        let doc: nunki::yaml::Value =
+            nunki::yaml::from_str(&generate(&with, &dialect()).unwrap()).unwrap();
+        let mounts: Vec<&str> = doc["services"][AGENT_SERVICE]["volumes"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            mounts.contains(&"/Users/h/.nunki/demo/hq/start/slot-1:/nunki/start:ro"),
+            "{role:?}: {mounts:?}"
+        );
+        // Without one, no such mount: a profile no harness runs in.
+        let doc: nunki::yaml::Value =
+            nunki::yaml::from_str(&generate(&plan(role), &dialect()).unwrap()).unwrap();
+        let text = format!("{:?}", doc["services"][AGENT_SERVICE]["volumes"]);
+        assert!(!text.contains("/nunki/start"), "{text}");
+    }
+
+    let refused = |host: &str, at: &str| {
+        let mut p = plan(Role::Coder);
+        p.start = Some((PathBuf::from(host), PathBuf::from(at)));
+        generate(&p, &dialect()).unwrap_err()
+    };
+    let ok_host = "/Users/h/.nunki/demo/hq/start/slot-1";
+    for at in ["/work/tree", "/work/tree/.claude", "/work", "/"] {
+        let err = refused(ok_host, at);
+        assert!(
+            matches!(&err, ComposeError::StartInTree { start, .. } if start == Path::new(at)),
+            "{at}: {err:?}"
+        );
+        assert!(err.to_string().contains("outside the tree"), "{err}");
+    }
+    for host in [
+        "/Users/h/code/demo-slot-1",
+        "/Users/h/code/demo-slot-1/start",
+        "/Users/h/code",
+    ] {
+        let err = refused(host, "/nunki/start");
+        assert!(
+            matches!(&err, ComposeError::StartInTree { start, .. } if start == Path::new(host)),
+            "{host}: {err:?}"
+        );
+    }
+    // A sibling whose name only begins like the tree's is not in it.
+    let mut sibling = plan(Role::Coder);
+    sibling.start = Some((
+        PathBuf::from("/Users/h/code/demo-slot-1-start"),
+        PathBuf::from("/work/tree-start"),
+    ));
+    generate(&sibling, &dialect()).unwrap();
+    // And a relative source is refused like every other.
+    let err = refused("start", "/nunki/start");
+    assert!(matches!(err, ComposeError::RelativePath { .. }), "{err:?}");
 }

@@ -470,6 +470,7 @@ pub fn verify_as(
                     steps.push(step);
                     return Ok(steps);
                 }
+                let framing = state.framing();
                 let launched = crate::run::launch(&crate::run::Launching {
                     project,
                     slot: &slot,
@@ -481,6 +482,7 @@ pub fn verify_as(
                     lot: state.flow.label(&work),
                     attempt,
                     session: state.coder_session.clone(),
+                    framing: &framing,
                     continues: state.continues(),
                 })?;
                 state.coder_session = Some(launched.run.session.clone());
@@ -713,6 +715,7 @@ pub fn verify_as(
                             return Ok(steps);
                         }
                     };
+                let framing = state.framing();
                 let launched = match crate::run::launch(&crate::run::Launching {
                     project,
                     slot: &slot,
@@ -724,6 +727,7 @@ pub fn verify_as(
                     lot: "integration".to_string(),
                     attempt,
                     session: None,
+                    framing: &framing,
                     continues: state.continues(),
                 }) {
                     Err(crate::run::RunError::Services(
@@ -821,6 +825,7 @@ pub fn verify_as(
                     steps.push(step);
                     return Ok(steps);
                 }
+                let framing = state.framing();
                 let launched = match crate::run::launch(&crate::run::Launching {
                     project,
                     slot: &slot,
@@ -832,6 +837,7 @@ pub fn verify_as(
                     lot: "security".to_string(),
                     attempt,
                     session: None,
+                    framing: &framing,
                     continues: state.continues(),
                 }) {
                     Err(crate::run::RunError::Services(
@@ -1945,6 +1951,7 @@ mod tests {
             pushed: None,
             updated_at: String::new(),
             revision: 0,
+            framing: None,
         };
         for event in [
             Event::RunEnded {

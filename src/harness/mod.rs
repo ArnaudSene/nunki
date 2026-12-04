@@ -12,7 +12,7 @@ pub mod claude_code;
 pub mod fake;
 pub mod spawn;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,29 @@ impl Role {
 pub struct Workspace {
     /// The slot's working tree inside the container.
     pub tree: PathBuf,
+    /// Where the harness starts: a directory of `nunki`'s, **outside the
+    /// tree**, read-only for the agent, holding only what the adapter
+    /// declares in [`Harness::start`] (SPEC 4.3).
+    ///
+    /// The tree is the coder's work, and a branch carries it into every
+    /// role's run. A harness loads configuration from the directory it starts
+    /// in and from those above it — settings, hooks, MCP servers, an
+    /// environment file its runtime may read — so a harness started in the
+    /// tree loads the tree's files as its configuration. Started here, what
+    /// it reads at start is what `nunki` put here, and nothing above it is
+    /// the agent's to write.
+    ///
+    /// What this holds, and no more: the tree's files are never loaded as
+    /// the harness's configuration. Code from the tree that runs in the same
+    /// container — a build script, a test, the launch script — can still
+    /// write to this role's own harness state while the run lasts; only
+    /// separating the harness from the code it runs would close that. What
+    /// such code writes reaches no other role and no other mission through
+    /// two doors nunki keeps: the state is the role's and the mission framing's
+    /// alone ([`crate::run::harness_volume`]), and the tree is brought back to
+    /// its commit, its git directory rebuilt, before another role or
+    /// mission is handed it ([`crate::run::hand_tree`]).
+    pub start: PathBuf,
     /// The mission folder inside the container: writable for what
     /// [`crate::compose::agent_writable`] gives the role, read-only for the
     /// rest (`MISSION.md`, `FOLLOWUP_HQ.md`, `MUTANTS.triage.json` for the
@@ -359,4 +382,83 @@ pub trait Harness: Send + Sync {
 
     /// How this harness prefers to receive a role prompt.
     fn expose(&self, role: Role, prompt_file: PathBuf) -> Exposure;
+
+    /// What this harness must find in [`Workspace::start`], the directory
+    /// it starts in — and nothing else will be there (SPEC 4.3, 4.1).
+    ///
+    /// The adapter's knowledge, as [`Provisioning::config_dir`] is: which
+    /// file of the tree this harness reads as the project's rules, and under
+    /// which name. Only links into the workspace, never a file of the
+    /// adapter's own: what the harness is given to read at start is the
+    /// project's rules and none of the tree's configuration files, and a
+    /// link is all that takes.
+    /// The default is nothing, and then the rules reach the agent through
+    /// its role prompt alone.
+    fn start(&self, _workspace: &Workspace) -> Vec<StartLink> {
+        Vec::new()
+    }
+}
+
+/// One entry of the directory a harness starts in: a link named `name`,
+/// leading to `target`, a path as the container sees it ([`Workspace`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartLink {
+    pub name: String,
+    pub target: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(
+        "{0:?} is not a name a harness's start directory can hold: one plain file name, \
+         no separator, not `.` or `..`"
+    )]
+    Name(String),
+    #[error(
+        "{0} is in the directory the harness starts in, and nunki did not put it there: \
+         the harness would read it — remove it, nunki puts back what it needs at every launch"
+    )]
+    Foreign(PathBuf),
+    #[error("{0}: {1}")]
+    Io(PathBuf, std::io::Error),
+}
+
+/// Make `dir`, on the host, hold exactly `links` and nothing else: the
+/// directory a harness starts in, mounted read-only into the agent's
+/// container at [`Workspace::start`] (SPEC 4.3).
+///
+/// Every launch rewrites the links it declares, so a link an older `nunki`
+/// pointed elsewhere is put right. Anything else in the directory is
+/// refused rather than removed: the directory is `nunki`'s, under the
+/// project's home and never mounted writable, so an entry it does not know
+/// is a human's, and `nunki` never deletes a file it did not create (SPEC
+/// 3.3). It is refused because the harness would read it.
+pub fn prepare_start(dir: &Path, links: &[StartLink]) -> Result<(), StartError> {
+    for link in links {
+        let plain = !link.name.is_empty()
+            && link.name != "."
+            && link.name != ".."
+            && !link.name.contains('/')
+            && !link.name.contains('\0');
+        if !plain {
+            return Err(StartError::Name(link.name.clone()));
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| StartError::Io(dir.to_path_buf(), e))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| StartError::Io(dir.to_path_buf(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| StartError::Io(dir.to_path_buf(), e))?;
+        let path = entry.path();
+        let declared = links.iter().any(|l| *entry.file_name() == *l.name);
+        let is_link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        if !declared || !is_link {
+            return Err(StartError::Foreign(path));
+        }
+        std::fs::remove_file(&path).map_err(|e| StartError::Io(path.clone(), e))?;
+    }
+    for link in links {
+        let path = dir.join(&link.name);
+        std::os::unix::fs::symlink(&link.target, &path).map_err(|e| StartError::Io(path, e))?;
+    }
+    Ok(())
 }

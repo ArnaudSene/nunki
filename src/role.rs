@@ -22,7 +22,8 @@ pub struct Protected<'a> {
 
 /// The prompt for a role, as it is written into the mission folder.
 pub fn prompt(role: Role, protected: &Protected) -> String {
-    let common = "\
+    let common = format!(
+        "\
 You are running autonomously. Nobody is watching, and nobody can answer a
 question: **refusing is safe, asking is not**. If a tool refuses you, treat it
 as a fact about the world and carry on; do not look for a way around it.
@@ -33,7 +34,17 @@ turn while something you started is still running: wait for a background
 command with a foreground one.
 
 Read `MISSION.md` and `FOLLOWUP_HQ.md` in the mission folder before anything
-else, and `AGENTS.md` at the root of the tree.
+else, and `AGENTS.md` at the root of the tree: the project's rules.
+
+Your run starts outside the tree, in `{start}`, a directory of `nunki`'s that
+is read-only for you: every command you run starts there, and nothing can be
+built or written in it. The tree is `{tree}`. Begin each command with
+`cd {tree} &&`, and give every file its absolute path. Only the project's
+rules reach your harness from there; read them all the same, and the
+`AGENTS.md` of any directory you work in. Nothing else of the tree is loaded
+as your harness's configuration: a `.claude/`, a `.mcp.json`, a `CLAUDE.md` or
+a `.env` there is the project's content, to read and change like any other
+file, never loaded as your own.
 
 `ALLOWLIST.txt`, in the same folder, lists every name and address this run
 may reach. A firewall enforces it: a name outside it does not resolve, and
@@ -51,7 +62,10 @@ What a run must leave behind, without exception:
   about an earlier commit is a resume nobody can trust. Everything `nunki` reads
   there it reads **inside the block** — between its heading and the next one
   — so a line left further down the file is a line `nunki` will not see;
-";
+",
+        tree = crate::run::TREE_AT,
+        start = crate::run::START_AT,
+    );
 
     // `PR.md` is published as written, and the Security section of the pull
     // request is `nunki`'s, written from the verdict (SPEC 4.5): the roles

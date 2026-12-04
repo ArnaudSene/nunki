@@ -236,9 +236,26 @@ pub fn reset(
     taken_down.sort();
     taken_down.dedup();
 
+    // The slot's own, among every volume its Compose project holds, as the
+    // engine names them: the per-mission ones of every mission ever framed
+    // here, including those whose folder and state are gone. Then the fixed
+    // names, by name, for a volume the listing did not carry.
+    let listed = engine
+        .project_volumes(&compose)
+        .map_err(|e| SlotError::Engine(e.to_string()))?;
+    let mut candidates: Vec<String> = listed
+        .into_iter()
+        .filter(|v| owns(project, &slot, &v.key))
+        .map(|v| v.name)
+        .collect();
+    for name in volumes_of(project, &slot) {
+        if !candidates.contains(&name) {
+            candidates.push(name);
+        }
+    }
     let mut volumes = Vec::new();
     let mut failed = Vec::new();
-    for volume in volumes_of(project, &slot) {
+    for volume in candidates {
         match engine.remove_volume(&volume) {
             Ok(true) => volumes.push(volume),
             // Never created: a slot reset before its first run has none.
@@ -540,7 +557,13 @@ pub struct Reset {
     pub failed: Vec<(String, String)>,
 }
 
-/// Every named volume a slot owns, whichever profile put it there.
+/// The named volumes of a slot whose names are fixed: the clean copy of
+/// `HEAD`, and those every `nunki` before per-mission state named after the
+/// slot alone. The per-mission ones are named after a value frozen in each
+/// mission's state ([`crate::state::MissionState::framing`]), which a
+/// mission whose folder and state are gone no longer says: a reset finds
+/// those by asking the engine, and keeps the ones [`owns`] says are the
+/// slot's.
 ///
 /// Listed here rather than derived from a profile file: a profile is
 /// regenerated at every launch and may not exist at all, and a reset must be
@@ -548,22 +571,53 @@ pub struct Reset {
 pub fn volumes_of(project: &Project, slot: &Slot) -> Vec<String> {
     let mut names = vec![
         crate::exec::proof_volume(&slot.name),
+        // The slot's own harness state, as every nunki before the state was
+        // made per mission wrote it. Listed so that a reset still removes it;
+        // nothing creates it any more.
         format!("nunki-{}-harness", slot.name),
         // Slots made before caches were a declared fragment carry this one.
         // Listed so a reset still removes it; nothing creates it any more.
         format!("nunki-{}-cargo", slot.name),
     ];
     for stack in project.config.stacks.iter().map(|s| &s.name) {
+        // Per slot, as before they were per mission: nothing creates these
+        // any more.
         for path in project.stack_writable(stack) {
-            names.push(crate::run::writable_volume(&slot.name, &path));
+            names.push(format!("nunki-{}-security-{}", slot.name, legacy(&path)));
         }
         for path in project.stack_caches(stack) {
-            names.push(crate::run::cache_volume(&slot.name, &path));
+            names.push(format!("nunki-{}-cache-{}", slot.name, legacy(&path)));
         }
     }
     names.sort();
     names.dedup();
     names
+}
+
+/// Whether a volume declared as `key` is one of slot `slot`'s own: a name
+/// [`volumes_of`] lists, or a per-mission one, whatever the mission, its
+/// framing or the role ([`crate::run::per_mission_prefixes`]). Never a
+/// volume of the project's own services, which share the slot's Compose
+/// project and are not nunki's to remove.
+pub fn owns(project: &Project, slot: &Slot, key: &str) -> bool {
+    volumes_of(project, slot).iter().any(|name| name == key)
+        || crate::run::per_mission_prefixes(&slot.name)
+            .iter()
+            .any(|prefix| key.starts_with(prefix.as_str()))
+}
+
+/// A path as the per-slot volume names spelled it, before they were per
+/// mission: anything a name cannot hold becomes `-`.
+fn legacy(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 pub fn rm(project: &Project, name: &str, force: bool) -> Result<Slot, SlotError> {

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::cli::{Cli, RealCli};
 use super::{
-    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Mounted, Netns, Writer,
+    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Mounted, Netns, ProjectVolume,
+    Writer,
 };
 use crate::harness::spawn::CommandSpec;
 
@@ -383,6 +384,40 @@ impl Engine for Docker {
         // hide why.
         self.run("volume rm", &self.engine_command(&["volume", "rm", name]))?;
         Ok(true)
+    }
+
+    fn project_volumes(&self, project: &str) -> Result<Vec<ProjectVolume>, EngineError> {
+        // By the labels Compose puts on every volume it creates: the project
+        // it belongs to, and the name the file declared it under. Read from
+        // the labels rather than by stripping a prefix, which would be a
+        // guess about how Compose spells a name.
+        let filter = format!("label=com.docker.compose.project={project}");
+        let listed = self.run(
+            "volume ls",
+            &self.engine_command(&[
+                "volume",
+                "ls",
+                "--filter",
+                &filter,
+                "--format",
+                "{{.Name}}\t{{.Label \"com.docker.compose.volume\"}}",
+            ]),
+        )?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| {
+                let (name, key) = line.split_once('\t').unwrap_or((line, ""));
+                let name = name.trim();
+                let key = match key.trim() {
+                    "" => name,
+                    key => key,
+                };
+                (!name.is_empty()).then(|| ProjectVolume {
+                    name: name.to_string(),
+                    key: key.to_string(),
+                })
+            })
+            .collect())
     }
 }
 

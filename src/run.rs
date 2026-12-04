@@ -63,6 +63,24 @@ pub const STACK_SCRIPTS: [&str; 5] = [
 /// directory exists only when `nunki` put something in it.
 pub const NUNKI_AT: &str = "/nunki";
 
+/// Where the harness starts, in every profile a harness runs in: a directory
+/// outside the tree, mounted read-only, that holds only what the adapter
+/// declares ([`crate::harness::Workspace::start`], SPEC 4.3).
+///
+/// Under [`NUNKI_AT`], for what that place is: every directory above it is
+/// root's, so none of them is the agent's to write — and a harness reads
+/// the directories above where it starts too. `/work`, where the tree is,
+/// would not do: the image gives it to the agent, and a `CLAUDE.md` or a
+/// `.claude/` written there by one role would be read by the next.
+///
+/// It keeps the tree's files from being loaded as the harness's
+/// configuration. It does not keep code from the tree, run in the same
+/// container, from writing to the role's own harness state during the run:
+/// that state is per mission framing and role ([`harness_volume`]), and the
+/// tree is handed on at its commit ([`hand_tree`]), so such a write reaches
+/// no other role and no other mission.
+pub const START_AT: &str = "/nunki/start";
+
 /// Where the advisory database gate 8 reads is mounted, read-only.
 ///
 /// Fixed, and not something the stack chooses: the stack says where it lives
@@ -175,6 +193,8 @@ pub fn judged(project: &Project, stack: &str) -> Vec<Judged> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("the directory the harness starts in could not be made: {0}")]
+    Start(#[from] crate::harness::StartError),
     #[error("mission {0} has already started; `nunki mission status {0}` says where it is")]
     AlreadyStarted(String),
     #[error(transparent)]
@@ -373,6 +393,12 @@ pub fn harness_config(project: &Project, header: &crate::mission::Header) -> cla
     claude_code::Config {
         model: model_for(project, header),
         permission_mode: project.config.permission_mode.clone(),
+        // Named, though it is where the CLI looks by default: named, the
+        // CLI keeps its whole state there, `.claude.json` included, which it
+        // otherwise writes beside it in the container's own layer. There,
+        // it would hold user-scope MCP servers outside the volume that is
+        // this mission's and this role's ([`harness_volume`]).
+        config_dir: crate::image::harness_provisioning(&project.config.harness).config_dir,
         ..Default::default()
     }
 }
@@ -417,6 +443,32 @@ pub fn start(
         .map(|l| l.id.clone())
         .unwrap_or_else(|| "L1".to_string());
 
+    // The state before the launch, so that the value unique to this framing
+    // is chosen where every later launch reads it, and frozen with it
+    // ([`MissionState::framing`]).
+    let mut state = MissionState {
+        id: id.to_string(),
+        slot: slot.name.clone(),
+        flow: Flow::new(header.clone()).map_err(crate::state::StateError::Flow)?,
+        run: None,
+        run_account: None,
+        app: None,
+        verdicts: Vec::new(),
+        accepted: Vec::new(),
+        stopped: None,
+        harness_down: None,
+        // Counted when `nunki verify` reads it back, like every other run.
+        spent: Default::default(),
+        spared: None,
+        decided: None,
+        cut: None,
+        coder_session: None,
+        pushed: None,
+        updated_at: String::new(),
+        revision: 0,
+        framing: None,
+    };
+    let framing = state.framing();
     let launched = launch(&Launching {
         project,
         slot,
@@ -428,32 +480,14 @@ pub fn start(
         lot,
         attempt: 1,
         session: None,
+        framing: &framing,
         // The mission's first run: there is nothing to continue.
         continues: false,
     })?;
-    let session = launched.run.session.clone();
-
-    let mut state = MissionState {
-        id: id.to_string(),
-        slot: slot.name.clone(),
-        flow: Flow::new(header).map_err(crate::state::StateError::Flow)?,
-        run: Some(launched.run),
-        run_account: Some(launched.account),
-        app: launched.app,
-        verdicts: Vec::new(),
-        accepted: Vec::new(),
-        stopped: None,
-        harness_down: None,
-        // Counted when `nunki verify` reads it back, like every other run.
-        spent: Default::default(),
-        spared: None,
-        decided: None,
-        cut: None,
-        coder_session: Some(session),
-        pushed: None,
-        updated_at: String::new(),
-        revision: 0,
-    };
+    state.coder_session = Some(launched.run.session.clone());
+    state.run = Some(launched.run);
+    state.run_account = Some(launched.account);
+    state.app = launched.app;
     store.save(&state)?;
     state.updated_at = crate::state::now_rfc3339();
     Ok(Started {
@@ -592,6 +626,10 @@ pub struct Launching<'a> {
     pub attempt: u32,
     /// The harness session to resume, or `None` for a fresh one.
     pub session: Option<SessionId>,
+    /// The value unique to the mission's framing, frozen in its state
+    /// ([`MissionState::framing`]): what the volumes this run writes are
+    /// named after.
+    pub framing: &'a str,
     /// This launch continues a run that was cut before `nunki` concluded it
     /// ([`MissionState::continues`]), and `VERDICT.json` is kept. Every
     /// other launch is a new run and starts with the file empty. Not the
@@ -743,6 +781,81 @@ pub fn switch_and_empty(
     Ok(())
 }
 
+/// Who a slot's tree is handed to: one role of one framing of one mission
+/// ([`hand_tree`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub mission: String,
+    /// The value unique to the mission's framing
+    /// ([`MissionState::framing`]).
+    pub framing: String,
+    pub role: Role,
+    /// The mission's branch, and its base, from the frozen header: what the
+    /// rebuilt git directory holds ([`git::SlotGit::rebuild_gitdir`]).
+    pub branch: String,
+    pub base: String,
+}
+
+impl Holder {
+    fn line(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n",
+            self.mission,
+            self.framing,
+            role::slug(self.role)
+        )
+    }
+}
+
+/// Hand the slot's tree to `to`. If it was last handed to anyone else,
+/// rebuild its git directory from the mirror, holding only the mission's
+/// branch at the commit handed on and the base's tip as nunki fetched it
+/// ([`git::SlotGit::rebuild_gitdir`]), then bring the tree to exactly that
+/// commit ([`git::SlotGit::reset_hard`]). Returns whether it did.
+///
+/// Nothing a run leaves in the slot's tree, outside the commit it hands on,
+/// may reach a run of another role or of another mission. That covers:
+/// - untracked files;
+/// - ignored files, and files that ignore themselves (a `.cargo/` holding its
+///   own `.gitignore`);
+/// - `target/` and every other build output, whatever its dates;
+/// - whatever the tree's git directory holds that the next role's git runs
+///   or reads: hooks, configuration, replacement refs, notes, an operation
+///   left in progress, other branches, tags, a moved `HEAD` or base, and
+///   object files rewritten in place. None of it is kept.
+///
+/// None of it shows in a diff, so the gates cannot be what stops it. It
+/// applies at a mission's start, since the slot was last handed to another
+/// mission or to nobody, and whenever the role changes. It does not apply
+/// between two runs of the same role of the same framing: a run relaunched
+/// after a pause or a cut keeps its uncommitted work, and an operation it
+/// left in progress.
+///
+/// The record of who holds the tree is the HQ's ([`handed_path`]), which no
+/// container mounts. It is written only once the tree is handed: a
+/// handover that failed is played again at the next launch. A missing or
+/// unreadable record is read as someone else.
+pub fn hand_tree(project: &Project, slot: &Slot, to: &Holder) -> Result<bool, RunError> {
+    let record = handed_path(project, &slot.name);
+    let said = to.line();
+    if std::fs::read_to_string(&record).is_ok_and(|r| r == said) {
+        return Ok(false);
+    }
+    let repo = git::SlotGit::open(&slot.tree)?;
+    repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
+    repo.reset_hard()?;
+    if let Some(dir) = record.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| RunError::Io(dir.to_path_buf(), e))?;
+    }
+    std::fs::write(&record, said).map_err(|e| RunError::Io(record.clone(), e))?;
+    Ok(true)
+}
+
+/// Where the HQ records who a slot's tree was last handed to ([`hand_tree`]).
+pub fn handed_path(project: &Project, slot: &str) -> PathBuf {
+    project.hq_root.join("handed").join(slot)
+}
+
 /// The image a launch must find serving the slot's tree: the stack it is
 /// built for, the engine binary that reads its label, and its name.
 pub struct Serving<'a> {
@@ -752,7 +865,11 @@ pub struct Serving<'a> {
 }
 
 /// Step 2 of [`launch`], and what must wait for it: [`switch_and_empty`],
-/// then [`image_serves`] on the slot's tree, which reads its version sources.
+/// then the tree handed to `handed_to` ([`hand_tree`]), then [`image_serves`] on
+/// the slot's tree, which reads its version sources. The handover is here
+/// because it must wait for the same thing: a process left in the previous
+/// role's container could plant again what it removes. `None` hands nothing,
+/// for a caller whose slot is no clone; [`launch`] always passes its run.
 ///
 /// In that order and no other (SPEC 4.2). Until the switch has removed the
 /// previous role's agent container, it mounts the tree read-write, and a
@@ -773,6 +890,7 @@ pub fn switch_then_serve(
     paths: &Paths,
     continues: bool,
     serving: &Serving,
+    handed_to: Option<&Holder>,
 ) -> Result<(), RunError> {
     let file = profile_path(project, &slot.name);
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
@@ -785,6 +903,11 @@ pub fn switch_then_serve(
         paths,
         continues,
     )?;
+    // The tree, handed on: no container that can write it is up any more,
+    // and nothing has read it yet ([`hand_tree`]).
+    if let Some(to) = handed_to {
+        hand_tree(project, slot, to)?;
+    }
     image_serves(
         project,
         &slot.tree,
@@ -808,6 +931,9 @@ pub fn switch_then_serve(
 ///    fixtures laid (rule 1) — and only then read what the slot's tree pins
 ///    against the image ([`switch_then_serve`]): until the previous agent
 ///    container is gone, a process in it can write that tree;
+///    between the two, the tree is handed to this role ([`hand_tree`]): brought
+///    to exactly its commit, its git directory rebuilt, unless this role of
+///    this framing held it last;
 /// 3. start the application, in the new profile, **before** the agent (rule
 ///    2);
 /// 4. launch the agent.
@@ -877,11 +1003,18 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     // engine given a source that is missing creates a directory there.
     mission_dir::ensure_writable(&paths.dir)?;
 
+    // Where the harness starts, outside the tree, holding what its adapter
+    // declares and nothing else, before the profile that mounts it is
+    // lifted: a bind source that is missing is one the engine creates.
+    ready_start(project, &slot.name)?;
+
     let prompt = paths.dir.join(role::PROMPT_FILE);
     std::fs::write(&prompt, role_prompt(project, role))
         .map_err(|e| RunError::Io(prompt.clone(), e))?;
 
-    let plan = plan(project, slot, &stack, &images, paths, header, role)?;
+    let plan = plan(
+        project, slot, &stack, &images, paths, header, role, l.framing,
+    )?;
     let ports_dropped = ports_dropped(&plan);
     // The perimeter the firewall is about to enforce, written where the agent
     // reads: an autonomous agent cannot ask why a name does not resolve.
@@ -912,6 +1045,13 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
             engine_bin,
             image: &images.agent,
         },
+        Some(&Holder {
+            mission: mission_of(paths),
+            framing: l.framing.to_string(),
+            role,
+            branch: header.branch.clone(),
+            base: header.base.clone(),
+        }),
     )?;
 
     std::fs::write(&file, crate::compose::generate(&plan, engine.dialect())?)
@@ -980,10 +1120,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     std::fs::create_dir_all(&runs).map_err(|e| RunError::Io(runs.clone(), e))?;
     let request = RunRequest {
         role,
-        workspace: Workspace {
-            tree: PathBuf::from(TREE_AT),
-            mission_dir: PathBuf::from(MISSION_AT),
-        },
+        workspace: workspace(),
         lot: l.lot.clone(),
         attempt: l.attempt,
         session,
@@ -1374,6 +1511,35 @@ fn slot_of(tree: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Where a run works, as the container sees it: the same three paths for
+/// every role, and the ones every profile mounts.
+pub fn workspace() -> Workspace {
+    Workspace {
+        tree: PathBuf::from(TREE_AT),
+        mission_dir: PathBuf::from(MISSION_AT),
+        start: PathBuf::from(START_AT),
+    }
+}
+
+/// Make the directory a slot's harness starts in hold what the project's
+/// harness declares and nothing else ([`crate::harness::prepare_start`]), and
+/// say where it is. A harness `nunki` has no adapter for is given an empty
+/// one: nothing from the tree, and its rules through the role prompt.
+pub fn ready_start(project: &Project, slot: &str) -> Result<PathBuf, RunError> {
+    let dir = start_dir(project, slot);
+    let links = crate::image::harness_start(&project.config.harness, &workspace());
+    crate::harness::prepare_start(&dir, &links.unwrap_or_default())?;
+    Ok(dir)
+}
+
+/// The directory, on the host, a slot's harness starts in, mounted at
+/// [`START_AT`]. In the HQ, beside the slot's profile, and never in the
+/// tree: one per slot, so that two slots launching at once never rewrite
+/// the directory under each other's harness.
+pub fn start_dir(project: &Project, slot: &str) -> PathBuf {
+    project.hq_root.join("start").join(slot)
+}
+
 /// Where a slot's current profile is written. One file per slot, regenerated
 /// at every launch (SPEC 4.2).
 pub fn profile_path(project: &Project, slot: &str) -> PathBuf {
@@ -1456,6 +1622,11 @@ fn refs(branch: &str) -> String {
 /// It takes no token, so no profile can carry one (#170): the subscription
 /// token reaches the run through [`ContainerSpawner::passing_secret`], at the
 /// exec that starts the harness, and is written into no file.
+///
+/// `framing` is the value unique to the mission's framing, frozen in its
+/// state ([`MissionState::framing`]): the volumes the run writes outside the
+/// tree are named after it.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     project: &Project,
     slot: &Slot,
@@ -1464,6 +1635,7 @@ pub fn plan(
     paths: &Paths,
     header: &crate::mission::Header,
     role: Role,
+    framing: &str,
 ) -> Result<Plan, RunError> {
     let profile = Profile::of(role);
     // By name, through the one place a name becomes an adapter: the core
@@ -1582,13 +1754,14 @@ pub fn plan(
         secrets: secrets(project),
         kept_out: crate::forge::kept_out(&project.home),
         credentials,
-        volumes: volumes(project, slot, stack, role),
+        volumes: volumes(project, slot, &mission_of(paths), framing, stack, role),
         environment,
         // The container stays up between runs; the harness is exec'd into it.
         command: vec!["sleep".to_string(), "infinity".to_string()],
         perimeter,
         project_services,
         prober: None,
+        start: Some((start_dir(project, &slot.name), PathBuf::from(START_AT))),
     })
 }
 
@@ -1600,7 +1773,26 @@ pub fn plan(
 /// declares what an execution must still be able to write and it is mounted
 /// as a volume of its own (SPEC 4.2, rule 3). What is not declared stays
 /// closed.
-fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<NamedVolume> {
+///
+/// **The harness's state, the caches and the security agent's writable
+/// directories belong to one mission and one role**, never to the slot. A
+/// run writes there outside the tree and its mission files: the agent, or
+/// code from the tree it runs — a build script, a test — and such a write
+/// shows in no diff. Shared by the slot, a settings file or a hook left in
+/// the harness's state by one role would configure the next role's harness,
+/// and a poisoned cache would be read by the next mission. Per mission and
+/// role, it is read again only by that role's next run of that mission,
+/// which is what resuming a session needs (SPEC 4.3). The cost: every mission
+/// and every role starts with cold caches. The clean copy of `HEAD` stays the
+/// slot's (`/work/proof`), and is not this function's to change.
+fn volumes(
+    project: &Project,
+    slot: &Slot,
+    mission: &str,
+    framing: &str,
+    stack: &str,
+    role: Role,
+) -> Vec<NamedVolume> {
     let mut volumes = vec![
         // The clean copy of HEAD that `nunki exec` replays proofs on, and its
         // build cache with it: warmed once per slot and kept (SPEC 4.2,
@@ -1612,7 +1804,7 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     // `/home/agent/.claude`, one harness's default written into the core.
     if let Some(at) = crate::image::harness_provisioning(&project.config.harness).config_dir {
         volumes.push(NamedVolume {
-            name: format!("nunki-{}-harness", slot.name),
+            name: harness_volume(&slot.name, mission, framing, role),
             at,
         });
     }
@@ -1630,7 +1822,7 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     }
     for path in caches {
         volumes.push(NamedVolume {
-            name: cache_volume(&slot.name, &path),
+            name: cache_volume(&slot.name, mission, framing, role, &path),
             at: PathBuf::from(&path),
         });
     }
@@ -1639,25 +1831,83 @@ fn volumes(project: &Project, slot: &Slot, stack: &str, role: Role) -> Vec<Named
     }
     for path in writable(project, stack) {
         volumes.push(NamedVolume {
-            name: writable_volume(&slot.name, &path),
+            name: writable_volume(&slot.name, mission, framing, &path),
             at: PathBuf::from(TREE_AT).join(&path),
         });
     }
     volumes
 }
 
-/// The volume behind one writable directory. Named per profile, not per
-/// slot: SPEC 4.2 says "montés comme volumes propres au profil", and a
-/// `target/` shared with the coder's would hand the security agent a build
-/// tree it is meant to attack from the outside.
-pub fn writable_volume(slot: &str, path: &str) -> String {
-    format!("nunki-{slot}-security-{}", sanitise(path))
+/// The volume the harness keeps its state in, for one mission and one role
+/// ([`volumes`]). It holds the sessions, so the role's next run of the
+/// mission resumes (SPEC 4.3), and whatever else the harness writes in its
+/// config directory.
+///
+/// The parts are joined by `.`, which no slot name, mission id, role or
+/// sanitised path holds, so two different triples never make one name.
+pub fn harness_volume(slot: &str, mission: &str, framing: &str, role: Role) -> String {
+    format!(
+        "nunki-{slot}-harness.{}.{}.{}",
+        sanitise(mission),
+        sanitise(framing),
+        role::slug(role)
+    )
 }
 
-/// The volume a declared cache is kept in, named after its path so two caches
-/// of one stack cannot collide.
-pub fn cache_volume(slot: &str, path: &str) -> String {
-    format!("nunki-{slot}-cache-{}", sanitise(path))
+/// The volume behind one writable directory of the security agent's, for
+/// one mission. Named per profile, not per slot: SPEC 4.2 says "montés comme
+/// volumes propres au profil", and a `target/` shared with the coder's would
+/// hand the security agent a build tree it is meant to attack from the
+/// outside. Per mission too ([`volumes`]): a build tree another mission's
+/// code wrote is not this mission's to run.
+pub fn writable_volume(slot: &str, mission: &str, framing: &str, path: &str) -> String {
+    format!(
+        "nunki-{slot}-security.{}.{}.{}",
+        sanitise(mission),
+        sanitise(framing),
+        sanitise(path)
+    )
+}
+
+/// The volume a declared cache is kept in, for one mission and one role
+/// ([`volumes`]). It is named after its path, so that two caches of one
+/// stack cannot collide.
+pub fn cache_volume(slot: &str, mission: &str, framing: &str, role: Role, path: &str) -> String {
+    format!(
+        "nunki-{slot}-cache.{}.{}.{}.{}",
+        sanitise(mission),
+        sanitise(framing),
+        role::slug(role),
+        sanitise(path)
+    )
+}
+
+/// The prefixes of every per-mission volume of slot `slot`, whatever the
+/// mission, its framing or the role: what [`crate::slot::reset`] recognises
+/// as the slot's own among the volumes the engine lists, including those
+/// of a mission whose folder and state are gone.
+pub fn per_mission_prefixes(slot: &str) -> [String; 3] {
+    [
+        format!("nunki-{slot}-harness."),
+        format!("nunki-{slot}-cache."),
+        format!("nunki-{slot}-security."),
+    ]
+}
+
+/// A new value unique to a mission's framing ([`MissionState::framing`]):
+/// twelve hexadecimal digits, from the same source as a session's
+/// identifier ([`session_id`]), so two framings of one id never meet.
+pub fn new_framing() -> String {
+    session_id().replace('-', "")[..12].to_string()
+}
+
+/// The mission a folder is, by its name: `hq/missions/<id>`.
+fn mission_of(paths: &Paths) -> String {
+    paths
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// A path as a volume name: anything a name cannot hold becomes `-`.

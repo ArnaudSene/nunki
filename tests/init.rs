@@ -311,10 +311,13 @@ fn an_existing_claude_md_is_kept_and_the_missing_import_is_named() {
     );
     let why = kept(&actions, "CLAUDE.md").expect("CLAUDE.md should be reported");
     assert!(why.contains("@AGENTS.md"), "{why}");
+    // And that nunki's agents never read it: they start outside the tree
+    // and read AGENTS.md alone, so what only this file says is lost to them.
     assert!(
-        why.contains("red"),
-        "the human is told check will fail: {why}"
+        why.contains("nunki's agents never read it"),
+        "the human is told no agent reads it: {why}"
     );
+    assert!(!why.contains("red"), "check is no longer red for it: {why}");
 
     // And one that already imports is simply fine.
     std::fs::write(root.join("CLAUDE.md"), "@AGENTS.md\nplus my own\n").unwrap();

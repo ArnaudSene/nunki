@@ -797,6 +797,27 @@ pub fn harness_provisioning(harness: &str) -> crate::harness::Provisioning {
     }
 }
 
+/// What a named harness must find in the directory it starts in
+/// ([`crate::harness::Harness::start`]), or `None` for a harness `nunki` has
+/// no adapter for — which is not the same answer as an adapter that needs
+/// nothing there.
+pub fn harness_start(
+    harness: &str,
+    workspace: &crate::harness::Workspace,
+) -> Option<Vec<crate::harness::StartLink>> {
+    use crate::harness::Harness;
+    match harness {
+        "claude-code" => Some(
+            crate::harness::claude_code::ClaudeCode::new(
+                Default::default(),
+                Box::new(crate::harness::spawn::LocalSpawner),
+            )
+            .start(workspace),
+        ),
+        _ => None,
+    }
+}
+
 fn docker_build(
     engine: &str,
     context: &Path,

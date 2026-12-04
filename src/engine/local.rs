@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use super::{Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, Writer};
+use super::{
+    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Netns, ProjectVolume, Writer,
+};
 use crate::harness::spawn::CommandSpec;
 
 /// The container id this engine answers with. Fixed: there is one.
@@ -254,6 +256,10 @@ impl Engine for LocalEngine {
 
     fn remove_volume(&self, _name: &str) -> Result<bool, EngineError> {
         Err(unsupported("volume rm"))
+    }
+
+    fn project_volumes(&self, _project: &str) -> Result<Vec<ProjectVolume>, EngineError> {
+        Err(unsupported("volume ls"))
     }
 
     fn detached_command(

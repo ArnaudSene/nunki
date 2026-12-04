@@ -166,6 +166,12 @@ pub struct Plan {
     /// Compose v5.1.2 — and they hold what a profile switch must not take
     /// with it (SPEC 4.2).
     pub project_services: Option<services::Lifted>,
+    /// The directory the harness starts in, mounted read-only, as (host
+    /// path, path in the container), or `None` for a profile no harness is
+    /// run in. Outside the tree, both sides: a harness started in the tree
+    /// reads the tree's own configuration ([`crate::harness::Workspace::start`]),
+    /// so a plan that puts it there, or above the tree, is refused.
+    pub start: Option<(PathBuf, PathBuf)>,
     /// nunki's own prober, for `nunki check`. A service nunki writes itself,
     /// so it travels apart from the project's and the closed model never has
     /// to allow what it holds — a shared namespace, a user, a dropped
@@ -197,6 +203,12 @@ pub enum ComposeError {
          push`) — move what that mount was for out of the project's home"
     )]
     ExposesHome { mount: PathBuf, kept: PathBuf },
+    #[error(
+        "the harness would start in {start:?}, which is the tree {tree:?}, inside it or above it: \
+         a harness reads its configuration from where it starts and from the directories above, \
+         and the tree is the agent's work (SPEC 4.3) — start it outside the tree"
+    )]
+    StartInTree { start: PathBuf, tree: PathBuf },
 }
 
 /// Generate the Compose file for one profile. The dialect comes from the
@@ -280,6 +292,11 @@ fn build(plan: &Plan, dialect: &Dialect) -> Result<Document, ComposeError> {
     absolute("the mission folder", &plan.mission_dir)?;
     for (host, _) in &plan.credentials {
         absolute("a credential file", host)?;
+    }
+    if let Some((host, at)) = &plan.start {
+        absolute("the harness's start directory", host)?;
+        refuse_start_in_tree(at, &plan.tree_at)?;
+        refuse_start_in_tree(host, &plan.tree)?;
     }
     // Every host path a container of this profile is given: the agent's
     // binds, and any the prober carries. The firewall carries none, and the
@@ -531,6 +548,11 @@ fn binds(plan: &Plan) -> Vec<(PathBuf, PathBuf, &'static str)> {
     if let Some((host, at)) = &plan.secrets {
         binds.push((host.clone(), at.clone(), "ro"));
     }
+    // Where the harness starts, outside the tree, and read-only so that
+    // nothing a run writes there is read by the next one (SPEC 4.3).
+    if let Some((host, at)) = &plan.start {
+        binds.push((host.clone(), at.clone(), "ro"));
+    }
     binds
 }
 
@@ -549,6 +571,18 @@ pub fn refuse_exposing(mount: &Path, kept_out: &[PathBuf]) -> Result<(), Compose
         }),
         None => Ok(()),
     }
+}
+
+/// Refuse a start directory that is the tree, inside it, or above it: from
+/// any of the three, the tree is where the harness starts or below it.
+fn refuse_start_in_tree(start: &Path, tree: &Path) -> Result<(), ComposeError> {
+    if start.starts_with(tree) || tree.starts_with(start) {
+        return Err(ComposeError::StartInTree {
+            start: start.to_path_buf(),
+            tree: tree.to_path_buf(),
+        });
+    }
+    Ok(())
 }
 
 /// The agent: no capability, the human's uid, and no way to declare a

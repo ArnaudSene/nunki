@@ -625,46 +625,60 @@ fn the_home_holds_the_hq_and_sits_under_nunkis_own_directory() {
     assert_eq!(project.nunki_home(), dir.path().join(".nunki"));
 }
 
-/// Claude Code reads AGENTS.md on its own, but only where no CLAUDE.md
-/// stands in front of it (SPEC 4.1): one that does is read in its place.
-/// Red for a CLAUDE.md that neither imports nor links to AGENTS.md, and for
-/// that case alone.
+/// The harness starts outside the tree, where nunki links the tree's
+/// AGENTS.md and nothing else (SPEC 4.1, 4.3): the rules reach it whatever
+/// CLAUDE.md the tree holds, and a CLAUDE.md can no longer stand in front of
+/// them. What such a file says beyond the import never reaches an agent,
+/// and that is amber — held, and something to look at — never red.
 #[test]
-fn rules_the_harness_cannot_read_are_red() {
+fn the_rules_reach_the_harness_from_where_it_starts_whatever_claude_md_says() {
     let dir = tempfile::tempdir().unwrap();
     let project = sound(dir.path());
     let root = project.root.clone();
     let rules = || verdict(&run(&project), "rules of the place");
 
-    // A CLAUDE.md of the project's own, read in place of AGENTS.md.
-    std::fs::write(root.join("CLAUDE.md"), "# my own\n").unwrap();
-    let red = rules();
-    assert!(is_red(&red), "{red:?}");
-    assert!(format!("{red:?}").contains("add `@AGENTS.md`"), "{red:?}");
-    // The same file importing it: both are read.
-    std::fs::write(root.join("CLAUDE.md"), "# my own\n@AGENTS.md\n").unwrap();
-    assert!(is_green(&rules()), "{:?}", rules());
-
-    // None at all: Claude Code reads AGENTS.md directly, and nothing is
-    // missing.
-    std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
+    // The import nunki init writes: nothing is lost, and the rules reach the
+    // harness through its start directory.
     let green = rules();
     assert!(is_green(&green), "{green:?}");
-    assert!(format!("{green:?}").contains("reads"), "{green:?}");
+    assert!(format!("{green:?}").contains("/nunki/start"), "{green:?}");
 
-    // The one under `.claude/` stands in front of it the same way, and
-    // imports it from one directory down.
+    // A CLAUDE.md of the project's own: no agent reads it, and the rules
+    // still reach the harness.
+    std::fs::write(root.join("CLAUDE.md"), "# my own\n").unwrap();
+    let amber = rules();
+    assert!(matches!(amber, Verdict::Amber(_)), "{amber:?}");
+    assert!(format!("{amber:?}").contains("CLAUDE.md"), "{amber:?}");
+    assert!(format!("{amber:?}").contains("/nunki/start"), "{amber:?}");
+    // Importing it and saying more: what it says more is still unread.
+    std::fs::write(root.join("CLAUDE.md"), "# my own\n@AGENTS.md\n").unwrap();
+    assert!(matches!(rules(), Verdict::Amber(_)), "{:?}", rules());
+    std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
+    assert!(is_green(&rules()), "{:?}", rules());
+
+    // The one under `.claude/`, and the personal one, tracked or not: no
+    // agent reads either.
     std::fs::create_dir_all(root.join(".claude")).unwrap();
     std::fs::write(root.join(".claude/CLAUDE.md"), "# my own\n").unwrap();
-    let red = rules();
-    assert!(is_red(&red), "{red:?}");
-    assert!(format!("{red:?}").contains(".claude/CLAUDE.md"), "{red:?}");
+    let amber = rules();
+    assert!(matches!(amber, Verdict::Amber(_)), "{amber:?}");
+    assert!(
+        format!("{amber:?}").contains(".claude/CLAUDE.md"),
+        "{amber:?}"
+    );
     std::fs::write(root.join(".claude/CLAUDE.md"), "@../AGENTS.md\n").unwrap();
     assert!(is_green(&rules()), "{:?}", rules());
     std::fs::remove_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(root.join("CLAUDE.local.md"), "# mine\n").unwrap();
+    let amber = rules();
+    assert!(matches!(amber, Verdict::Amber(_)), "{amber:?}");
+    assert!(
+        format!("{amber:?}").contains("CLAUDE.local.md"),
+        "{amber:?}"
+    );
+    std::fs::remove_file(root.join("CLAUDE.local.md")).unwrap();
 
-    // A link to AGENTS.md is the other documented shape; a link to anything
-    // else is a file of its own.
+    // A link to AGENTS.md says nothing more; a link to anything else does.
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
@@ -672,52 +686,30 @@ fn rules_the_harness_cannot_read_are_red() {
         std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
         std::fs::write(root.join("OTHER.md"), "# elsewhere\n").unwrap();
         std::os::unix::fs::symlink("OTHER.md", root.join("CLAUDE.md")).unwrap();
-        assert!(is_red(&rules()), "{:?}", rules());
+        assert!(matches!(rules(), Verdict::Amber(_)), "{:?}", rules());
         std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
     }
 
     // No AGENTS.md: the project states no rules of its own, and what nunki
-    // asks of its agents reaches them in their role prompt.
+    // asks of its agents reaches them in their role prompt — unless a
+    // CLAUDE.md says something, which no agent reads.
     std::fs::remove_file(root.join("AGENTS.md")).unwrap();
     let green = rules();
     assert!(is_green(&green), "{green:?}");
     assert!(format!("{green:?}").contains("role prompt"), "{green:?}");
+    std::fs::write(root.join("CLAUDE.md"), "# my own\n").unwrap();
+    assert!(matches!(rules(), Verdict::Amber(_)), "{:?}", rules());
 }
 
-/// `CLAUDE.local.md` stands in front of AGENTS.md too, but it is personal
-/// and kept out of the history: a slot is a clone, so only one git tracks
-/// ever reaches an agent.
+/// A harness nunki has no adapter for: whether the rules reach it is not
+/// known, and said so.
 #[test]
-fn a_claude_local_md_counts_only_once_git_tracks_it() {
+fn the_rules_of_a_harness_without_an_adapter_are_not_checked() {
     let dir = tempfile::tempdir().unwrap();
-    let project = sound(dir.path());
-    let root = project.root.clone();
-    std::fs::remove_dir_all(root.join(".git")).unwrap();
-    std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-    };
-    git(&["init", "-q"]);
-    std::fs::write(root.join("CLAUDE.local.md"), "# mine\n").unwrap();
-
-    let untracked = verdict(&run(&project), "rules of the place");
-    assert!(is_green(&untracked), "{untracked:?}");
-
-    // Forced: an ignore file, this machine's or the project's, usually
-    // keeps it out, and the case here is the project that commits it anyway.
-    git(&["add", "-f", "CLAUDE.local.md"]);
-    let tracked = verdict(&run(&project), "rules of the place");
-    assert!(is_red(&tracked), "{tracked:?}");
-    assert!(
-        format!("{tracked:?}").contains("CLAUDE.local.md"),
-        "{tracked:?}"
-    );
+    let mut project = sound(dir.path());
+    project.config.harness = "codex".to_string();
+    let verdict = verdict(&run(&project), "rules of the place");
+    assert!(matches!(verdict, Verdict::NotChecked(_)), "{verdict:?}");
 }
 
 #[test]

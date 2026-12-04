@@ -107,6 +107,17 @@ pub struct Container {
     pub digest: Option<String>,
 }
 
+/// A named volume of a Compose project ([`Engine::project_volumes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectVolume {
+    /// The engine's name for it, which is what removes it. Compose prefixes
+    /// a volume it creates with the project's name.
+    pub name: String,
+    /// The name the profile declared it under: what tells nunki's own
+    /// volumes apart from the project services' ones.
+    pub key: String,
+}
+
 /// The output of a command run in a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
@@ -230,6 +241,13 @@ pub trait Engine: Send + Sync {
     /// before its first run has none, and that is not a failure. A volume a
     /// container still mounts is an error, and said as one.
     fn remove_volume(&self, name: &str) -> Result<bool, EngineError>;
+
+    /// Every named volume of Compose project `project`, as the engine names
+    /// it and as the profile declared it ([`ProjectVolume`]). This is what a
+    /// slot reset removes the slot's own volumes from, including those of a
+    /// mission whose folder and state are gone, which no name derived from
+    /// the HQ could find.
+    fn project_volumes(&self, project: &str) -> Result<Vec<ProjectVolume>, EngineError>;
 
     /// The command line that would run `argv` in a service's container, as
     /// data. [`exec`](Engine::exec) runs it and waits; a caller that needs
