@@ -3650,6 +3650,85 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 "##;
 
+/// The node-gyp releases pnpm bundles under which its `tar` is replaced. In
+/// pnpm 10, 11 and 12 the only module that loads pnpm's bundled
+/// `dist/node_modules/tar` is node-gyp (`lib/install.js`, `require('tar')`):
+/// 11.5.0 is pnpm 10's, 12.3.0 pnpm 11's and 12's. Under any other node-gyp
+/// the bundled tar is kept, with a warning, because nobody knows whether that
+/// node-gyp still extracts headers with tar 8.
+pub const PNPM_TAR_NODE_GYPS: &[&str] = &["11.5.0", "12.3.0"];
+
+/// The step that replaces the node-tar pnpm bundles with `pin`, fetched from
+/// the npm registry and checked against `sha512_hex`, the tarball's SHA-512
+/// in hex. An npm `dist.integrity` is the same digest in base64:
+/// `printf %s '<base64>' | base64 -d | od -An -tx1 | tr -d ' \n'`.
+///
+/// pnpm bundles a node-tar the image scan reports: tar 7.5.22 in pnpm 12.16.1,
+/// open to advisories published on 2026-12-01 and 02 that tar 8.0.0 fixes
+/// (8.0.2 for GHSA-7c32-79xj-j3jp), and no pnpm release bundles tar 8. It
+/// runs as root after `corepack prepare`, in its own `RUN`, and reads
+/// `COREPACK_HOME` and `PNPM` from the image. What it does, by what pnpm's
+/// install directory holds:
+///
+/// - **no install directory** where corepack puts it: the build fails and
+///   says why, since a step that finds nothing and passes checks nothing;
+/// - **no bundled `tar`**: nothing to replace, said, and the build goes on;
+/// - **a `tar` at or above `pin`**: left alone, never downgraded;
+/// - **a `tar` below `pin`, under a node-gyp of [`PNPM_TAR_NODE_GYPS`], on
+///   Node 22 or later** (tar 8 declares `node: >=22`), **that loads**:
+///   replaced, and made readable by every user, since the agent runs pnpm;
+/// - **anything else** — pnpm 9's tar 6, an unmeasured node-gyp, an older
+///   Node, a version that cannot be read, a tar 8 that does not load: kept,
+///   with a warning that names the advisories.
+///
+/// A tarball whose checksum does not match fails the build: that is the pin
+/// doing its work.
+///
+/// The step can go once the default `ARG PNPM` bundles tar 8.0.2 or later.
+pub fn pnpm_tar_step(pin: &str, sha512_hex: &str) -> String {
+    PNPM_TAR_STEP
+        .replace("@PIN@", pin)
+        .replace("@SHA512@", sha512_hex)
+        .replace("@NODE_GYPS@", &PNPM_TAR_NODE_GYPS.join(" "))
+}
+
+/// [`pnpm_tar_step`]'s text. One `RUN`, which Docker joins into one line: no
+/// comment inside it, and every command ends with `;`.
+const PNPM_TAR_STEP: &str = r##"# pnpm's bundled node-tar, replaced with one that carries its fixes: see
+# `pnpm_tar_step` in nunki's `src/init.rs` for the rule. It can go once the
+# default `PNPM` above bundles tar 8.0.2 or later.
+RUN set -eu; \
+    pin='@PIN@'; sum='@SHA512@'; gyps=' @NODE_GYPS@ '; \
+    dist="${COREPACK_HOME}/v1/pnpm/${PNPM}/dist"; \
+    bundled="$dist/node_modules/tar"; \
+    have=''; \
+    version_of() { sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n 1; }; \
+    plain() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }; \
+    at_least() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }; \
+    warn() { echo "nunki: WARNING: pnpm ${PNPM} keeps its bundled tar ${have:-of unknown version}, at $bundled: $1. It stays open to the advisories tar 8.0.2 fixes, GHSA-gvrf-jx37-rjv5, GHSA-mhqm-9wj8-w7r4, GHSA-7c32-79xj-j3jp, CVE-2026-140230 and CVE-2026-140231 among them. A pnpm that bundles tar 8.0.2 or later clears them; none had been released on 2026-12-04." >&2; }; \
+    if [ ! -d "$dist" ]; then echo "nunki: pnpm ${PNPM} is not where corepack installs it, $dist: corepack's layout changed, and the step that replaces pnpm's bundled tar would check nothing" >&2; exit 1; fi; \
+    if [ ! -e "$bundled" ]; then echo "nunki: pnpm ${PNPM} bundles no tar in $dist/node_modules: nothing to replace"; exit 0; fi; \
+    found="$(version_of "$bundled")"; \
+    if ! plain "$found"; then warn "its version cannot be read"; exit 0; fi; \
+    have="$found"; \
+    if at_least "$have" "$pin"; then echo "nunki: pnpm ${PNPM} bundles tar $have, at or above $pin: left alone"; exit 0; fi; \
+    node_major="$(node --version | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')"; \
+    if [ "${node_major:-0}" -lt 22 ]; then warn "tar $pin needs Node 22 or later, and this image has $(node --version)"; exit 0; fi; \
+    gyp="$(version_of "$dist/node_modules/node-gyp")"; \
+    case "$gyps" in *" ${gyp:-none} "*) ;; *) warn "it serves node-gyp ${gyp:-(none found)}, which nobody measured with tar $pin"; exit 0 ;; esac; \
+    work="$(mktemp -d)"; \
+    curl -fsSL -o "$work/tar.tgz" "https://registry.npmjs.org/tar/-/tar-$pin.tgz"; \
+    echo "$sum  $work/tar.tgz" | sha512sum -c -; \
+    mkdir "$work/tar"; \
+    tar -xzf "$work/tar.tgz" -C "$work/tar" --strip-components=1 --no-same-owner; \
+    if ! node -e 'require(process.argv[1])' "$work/tar"; then rm -rf "$work"; warn "tar $pin does not load under $(node --version)"; exit 0; fi; \
+    rm -rf "$bundled"; \
+    mv "$work/tar" "$bundled"; \
+    chmod -R a+rX "$bundled"; \
+    rm -rf "$work"; \
+    echo "nunki: pnpm ${PNPM}'s bundled tar $have replaced with $(version_of "$bundled")"
+"##;
+
 const DOCKERFILE_NEXT_USER: &str = r##"# The official Node image ships a `node` user at uid and gid 1000 — the id the
 # first user of a Linux or WSL machine has. `useradd -u 1000` then fails with
 # "UID 1000 is not unique", and the image does not build for that human at all
