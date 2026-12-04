@@ -449,6 +449,8 @@ pub struct Started {
     /// How the project's own base stood against `origin/<base>` when the
     /// mission started ([`base_not_behind`]), for `mission start` to say.
     pub compared: git::AgainstOrigin,
+    /// What the handover of the tree set aside and could not remove.
+    pub gitdir_left: Vec<git::Leftover>,
 }
 
 /// Start the mission's first run: the coder, on its first lot.
@@ -537,6 +539,7 @@ pub fn start(
         // When the check above made the branch, the launch found it made.
         base: brought.or(launched.base),
         compared,
+        gitdir_left: launched.gitdir_left,
     })
 }
 
@@ -799,6 +802,9 @@ pub struct Launched {
     /// the mission's branch ([`branch`]): `None` on every launch after the
     /// first.
     pub base: Option<git::Brought>,
+    /// What the handover of the tree set aside and could not remove
+    /// ([`hand_tree`]): warnings, said and not acted on.
+    pub gitdir_left: Vec<git::Leftover>,
 }
 
 /// End the mutation campaign this launch is about to kill, and say since
@@ -947,7 +953,10 @@ impl Holder {
 /// rebuild its git directory from the mirror, holding only the mission's
 /// branch at the commit handed on and the base's tip as nunki fetched it
 /// ([`git::SlotGit::rebuild_gitdir`]), then bring the tree to exactly that
-/// commit ([`git::SlotGit::reset_hard`]). Returns whether it did.
+/// commit ([`git::SlotGit::reset_hard`]). Returns `None` when the tree
+/// was already `to`'s and nothing was done, and otherwise what the rebuild
+/// set aside and could not remove ([`git::Leftover`]): a warning to say,
+/// not a failure.
 ///
 /// Nothing a run leaves in the slot's tree, outside the commit it hands on,
 /// may reach a run of another role or of another mission. That covers:
@@ -971,20 +980,24 @@ impl Holder {
 /// container mounts. It is written only once the tree is handed: a
 /// handover that failed is played again at the next launch. A missing or
 /// unreadable record is read as someone else.
-pub fn hand_tree(project: &Project, slot: &Slot, to: &Holder) -> Result<bool, RunError> {
+pub fn hand_tree(
+    project: &Project,
+    slot: &Slot,
+    to: &Holder,
+) -> Result<Option<Vec<git::Leftover>>, RunError> {
     let record = handed_path(project, &slot.name);
     let said = to.line();
     if std::fs::read_to_string(&record).is_ok_and(|r| r == said) {
-        return Ok(false);
+        return Ok(None);
     }
     let repo = git::SlotGit::open(&slot.tree)?;
-    repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
+    let left = repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
     repo.reset_hard()?;
     if let Some(dir) = record.parent() {
         std::fs::create_dir_all(dir).map_err(|e| RunError::Io(dir.to_path_buf(), e))?;
     }
     std::fs::write(&record, said).map_err(|e| RunError::Io(record.clone(), e))?;
-    Ok(true)
+    Ok(Some(left))
 }
 
 /// Where the HQ records who a slot's tree was last handed to ([`hand_tree`]).
@@ -1027,7 +1040,7 @@ pub fn switch_then_serve(
     continues: bool,
     serving: &Serving,
     handed_to: Option<&Holder>,
-) -> Result<(), RunError> {
+) -> Result<Vec<git::Leftover>, RunError> {
     let file = profile_path(project, &slot.name);
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     switch_and_empty(
@@ -1041,8 +1054,9 @@ pub fn switch_then_serve(
     )?;
     // The tree, handed on: no container that can write it is up any more,
     // and nothing has read it yet ([`hand_tree`]).
+    let mut left = Vec::new();
     if let Some(to) = handed_to {
-        hand_tree(project, slot, to)?;
+        left = hand_tree(project, slot, to)?.unwrap_or_default();
     }
     image_serves(
         project,
@@ -1050,7 +1064,8 @@ pub fn switch_then_serve(
         serving.stack,
         serving.engine_bin,
         serving.image,
-    )
+    )?;
+    Ok(left)
 }
 
 /// Lift the role's profile and launch its run, on a slot whose lock the
@@ -1170,7 +1185,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     // again: until that container was removed, a process left in it could
     // write the file back. And only then the image against what the slot's
     // tree pins: until then, the same process could write that tree too.
-    switch_then_serve(
+    let gitdir_left = switch_then_serve(
         engine.as_ref(),
         project,
         slot,
@@ -1284,6 +1299,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
         campaign_ended,
         ports_dropped,
         base,
+        gitdir_left,
     })
 }
 

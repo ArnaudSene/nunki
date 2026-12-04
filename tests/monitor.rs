@@ -128,6 +128,14 @@ fn after_a_verify_the_monitor_goes_on_or_stops_for_a_human() {
         }),
         Next::Continue
     );
+    // An old git directory a handover could not remove is a warning: the
+    // new one stands, and the launch it belongs to goes on.
+    assert_eq!(
+        go(Step::GitdirLeft {
+            said: vec!["/slots/.nunki-git/one.old-1-2-3 could not be removed".into()]
+        }),
+        Next::Continue
+    );
     assert_eq!(
         go(Step::Saving {
             role: Integrator,

@@ -92,8 +92,47 @@ pub enum GitError {
          `nunki slot add`)"
     )]
     Gitlink { tree: String, path: String },
+    /// A slot whose object store holds something that is neither a file nor
+    /// a directory — a link, a fifo, a socket — which only an agent puts
+    /// there. Refused, and followed by nothing; `nunki slot reset` removes
+    /// it ([`unplant_objects`]).
+    #[error(
+        "the slot at {tree} cannot be read from the host: {path} is neither a file nor a \
+         directory, and nunki opens nothing else in a slot's object store, follows nothing, \
+         and ran no git in that slot. `nunki slot reset {slot}` removes it, the link itself \
+         and never what it points at, before anything else: a reset that then refuses, on \
+         commits the project does not have yet, has recovered the slot all the same, and one \
+         that goes on also puts the tree back to its HEAD and removes the slot's volumes. The \
+         next handover then proceeds"
+    )]
+    Planted {
+        tree: String,
+        slot: String,
+        path: String,
+    },
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
+}
+
+/// What a handover set aside and could not remove ([`SlotGit::rebuild_gitdir`]):
+/// a warning, never an error, since the new git directory already stands and
+/// nothing reads this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub path: PathBuf,
+    pub why: String,
+}
+
+impl Leftover {
+    /// The line a human reads.
+    pub fn said(&self) -> String {
+        format!(
+            "{} could not be removed ({}): a git directory a handover set aside, which \
+             nothing reads; remove it by hand",
+            self.path.display(),
+            self.why
+        )
+    }
 }
 
 /// Run git in `at` and return its stdout, trimmed.
@@ -1036,7 +1075,32 @@ impl SlotGit {
     ///
     /// Built beside the mirror, outside the tree, and moved into place: the
     /// old directory is set aside first and removed once the new one stands.
-    pub fn rebuild_gitdir(&self, branch: &str, base: &str, origin: &Path) -> Result<(), GitError> {
+    /// An agent can leave a directory there its owner cannot write
+    /// (`chmod 0500`), so the owner is given write permission on every
+    /// directory of it first, following no link ([`remove_set_aside`]). What
+    /// still cannot be removed is returned, not raised: the new directory is
+    /// in place and nothing reads the old one. Every `<slot>.old-*` and
+    /// `<slot>.gitdir-*` an earlier handover left beside the mirror is
+    /// removed the same way, first.
+    pub fn rebuild_gitdir(
+        &self,
+        branch: &str,
+        base: &str,
+        origin: &Path,
+    ) -> Result<Vec<Leftover>, GitError> {
+        self.rebuild_gitdir_removing(branch, base, origin, remove_set_aside)
+    }
+
+    /// [`SlotGit::rebuild_gitdir`], with what removes a set-aside directory
+    /// as a seam: a removal that fails is one no test can stage on real
+    /// directories without root, and the warning it becomes is the decision.
+    fn rebuild_gitdir_removing(
+        &self,
+        branch: &str,
+        base: &str,
+        origin: &Path,
+        remove: Remover,
+    ) -> Result<Vec<Leftover>, GitError> {
         for name in [branch, base] {
             let mut git = host_git();
             git.args(["check-ref-format", "--branch", name]);
@@ -1078,6 +1142,8 @@ impl SlotGit {
             self.mirror
                 .with_file_name(format!("{name}.{what}-{}", unique()))
         };
+        // What an earlier handover set aside and could not remove.
+        let mut left = self.sweep_set_aside(remove);
         let staged = beside("gitdir");
         let built = self.build_gitdir(&staged, branch, base, &handed, base_tip.as_deref(), &config);
         if let Err(e) = built {
@@ -1092,9 +1158,61 @@ impl SlotGit {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(GitError::Io(self.gitdir.clone(), e));
         }
-        std::fs::remove_dir_all(&old).map_err(|e| GitError::Io(old, e))?;
+        // The new directory stands: what is left of the old one is a warning,
+        // never a reason to stop a launch the slot is ready for.
+        if let Err(e) = remove(&old) {
+            left.push(Leftover {
+                path: old,
+                why: e.to_string(),
+            });
+        }
         self.forget_sync()?;
-        self.sync()
+        self.sync()?;
+        Ok(left)
+    }
+
+    /// Remove every `<slot>.old-<unique>` and `<slot>.gitdir-<unique>` an
+    /// earlier handover left beside the mirror ([`remove_set_aside`]), and
+    /// return what still could not be. Only names of exactly that shape:
+    /// a slot's name holds no `.`, so no other slot's mirror can match.
+    /// A directory that cannot be listed is left for the next handover:
+    /// nothing reads what is there.
+    fn sweep_set_aside(&self, remove: Remover) -> Vec<Leftover> {
+        let mut left = Vec::new();
+        let (Some(dir), Some(name)) = (
+            self.mirror.parent(),
+            self.mirror.file_name().and_then(|n| n.to_str()),
+        ) else {
+            return left;
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return left;
+        };
+        let prefix = format!("{name}.");
+        for entry in entries.flatten() {
+            let file = entry.file_name();
+            let Some(rest) = file.to_str().and_then(|f| f.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let Some(id) = rest
+                .strip_prefix("old-")
+                .or_else(|| rest.strip_prefix("gitdir-"))
+            else {
+                continue;
+            };
+            if !is_unique(id) {
+                continue;
+            }
+            let path = entry.path();
+            if let Err(e) = remove(&path) {
+                left.push(Leftover {
+                    path,
+                    why: e.to_string(),
+                });
+            }
+        }
+        left.sort_by(|a, b| a.path.cmp(&b.path));
+        left
     }
 
     /// The new git directory of [`SlotGit::rebuild_gitdir`], at `dir`.
@@ -1531,9 +1649,20 @@ impl SlotGit {
     /// A bare repository at `shim` whose objects are the slot's, borrowed:
     /// its configuration is `nunki`'s, its object store an alternate.
     fn make_shim(&self, shim: &Path, format: &str) -> Result<(), GitError> {
-        plain_object_store(&self.gitdir.join("objects")).map_err(|why| GitError::Unreadable {
-            tree: self.tree.display().to_string(),
-            why,
+        plain_object_store(&self.gitdir.join("objects")).map_err(|refused| match refused {
+            Refusal::Planted(path) => GitError::Planted {
+                tree: self.tree.display().to_string(),
+                slot: self
+                    .tree
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "<slot>".to_string()),
+                path: path.display().to_string(),
+            },
+            Refusal::Shaped(why) => GitError::Unreadable {
+                tree: self.tree.display().to_string(),
+                why,
+            },
         })?;
         init_bare(shim, format)?;
         let objects = std::fs::canonicalize(self.gitdir.join("objects")).map_err(|e| {
@@ -1580,6 +1709,31 @@ impl SlotGit {
     }
 }
 
+/// Why [`plain_object_store`] refused a slot's object store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refusal {
+    /// Something inside `objects/` that is neither a file nor a directory:
+    /// what [`unplant_objects`] removes.
+    Planted(PathBuf),
+    /// Anything else: an alternate, `objects` itself not a directory, or a
+    /// path that could not be read. Said as it is.
+    Shaped(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Planted(path) => write!(
+                f,
+                "{} is neither a file nor a directory, and nunki opens nothing else in a \
+                 slot's object store",
+                path.display()
+            ),
+            Refusal::Shaped(why) => f.write_str(why),
+        }
+    }
+}
+
 /// Refuse a slot's object store that is not what a clone makes of one, before
 /// any git borrows it: why, naming the path, or nothing.
 ///
@@ -1591,39 +1745,179 @@ impl SlotGit {
 ///   lead it out of the slot's `.git`.
 ///
 /// Refused, never filtered: a slot shaped otherwise is not read at all.
-fn plain_object_store(objects: &Path) -> Result<(), String> {
+fn plain_object_store(objects: &Path) -> Result<(), Refusal> {
+    let shaped = |why: String| Refusal::Shaped(why);
     for name in ["alternates", "http-alternates"] {
         let path = objects.join("info").join(name);
         if !absent(&std::fs::symlink_metadata(&path)) {
-            return Err(format!(
+            return Err(shaped(format!(
                 "{} exists: a slot borrows no other repository's objects",
                 path.display()
-            ));
+            )));
         }
     }
     let mut stack = vec![objects.to_path_buf()];
     while let Some(path) = stack.pop() {
-        let meta =
-            std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| shaped(format!("{}: {e}", path.display())))?;
         if meta.is_dir() {
             let entries =
-                std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                std::fs::read_dir(&path).map_err(|e| shaped(format!("{}: {e}", path.display())))?;
             for entry in entries {
                 stack.push(
                     entry
-                        .map_err(|e| format!("{}: {e}", path.display()))?
+                        .map_err(|e| shaped(format!("{}: {e}", path.display())))?
                         .path(),
                 );
             }
         } else if !meta.is_file() {
-            return Err(format!(
-                "{} is neither a file nor a directory, and nunki opens nothing else in a \
-                 slot's object store",
-                path.display()
-            ));
+            // The store itself: removing it would leave the slot with no
+            // objects at all, which no reset recovers.
+            if path == objects {
+                return Err(shaped(Refusal::Planted(path).to_string()));
+            }
+            return Err(Refusal::Planted(path));
         }
     }
     Ok(())
+}
+/// Remove from the slot at `tree` every entry inside `.git/objects/` that is
+/// neither a file nor a directory — what [`GitError::Planted`] refuses — and
+/// return them. A link is removed itself, never what it points at.
+///
+/// What `nunki slot reset` runs before it reads the slot, so that a link an
+/// agent left in the object store stops blocking every handover. Git never
+/// puts anything but files and directories there, so nothing a clone needs
+/// is removed. `objects` itself, when it is not a directory, is left: that
+/// slot has no object store to recover, and is said as such when it is read.
+///
+/// The slot's `.git` may still be mounted in a container while this runs,
+/// so no step resolves a path the agent could swap for a link in between:
+/// every directory is opened `O_NOFOLLOW | O_DIRECTORY` relative to its
+/// parent's descriptor, from the tree down, and every entry is examined
+/// (`fstatat`, `AT_SYMLINK_NOFOLLOW`) and removed (`unlinkat`) relative to
+/// the descriptor of the directory it was found in. A name is listed by
+/// path, which is only a list of candidates: a listing read through a
+/// swapped directory names entries that are not in this one, which are
+/// skipped.
+#[cfg(unix)]
+pub fn unplant_objects(tree: &Path) -> Result<Vec<PathBuf>, GitError> {
+    use std::os::fd::AsRawFd;
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |e| GitError::Io(path, e)
+    };
+    let mut removed = Vec::new();
+    let top = at::open_dir(libc::AT_FDCWD, tree).map_err(io(tree))?;
+    let gitdir = tree.join(".git");
+    let objects = gitdir.join("objects");
+    let git_fd = match at::open_dir(top.as_raw_fd(), Path::new(".git")) {
+        Ok(fd) => fd,
+        Err(_) => return Ok(removed),
+    };
+    let objects_fd = match at::open_dir(git_fd.as_raw_fd(), Path::new("objects")) {
+        Ok(fd) => fd,
+        Err(_) => return Ok(removed),
+    };
+    let mut stack = vec![(objects_fd, objects)];
+    while let Some((fd, dir)) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(io(&dir))?;
+        for entry in entries {
+            let name = entry.map_err(io(&dir))?.file_name();
+            let path = dir.join(&name);
+            let name = Path::new(&name);
+            match at::kind(fd.as_raw_fd(), name).map_err(io(&path))? {
+                // Not in this directory: the listing came through another.
+                None | Some(at::Kind::File) => {}
+                Some(at::Kind::Dir) => {
+                    let sub = at::open_dir(fd.as_raw_fd(), name).map_err(io(&path))?;
+                    stack.push((sub, path));
+                }
+                Some(at::Kind::Other) => {
+                    at::unlink(fd.as_raw_fd(), name).map_err(io(&path))?;
+                    removed.push(path);
+                }
+            }
+        }
+    }
+    removed.sort();
+    Ok(removed)
+}
+
+#[cfg(not(unix))]
+pub fn unplant_objects(_tree: &Path) -> Result<Vec<PathBuf>, GitError> {
+    Ok(Vec::new())
+}
+
+/// The few calls [`unplant_objects`] makes relative to a directory's
+/// descriptor rather than by path, so that no link is ever followed.
+#[cfg(unix)]
+mod at {
+    use std::ffi::CString;
+    use std::io;
+    use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    pub enum Kind {
+        Dir,
+        File,
+        Other,
+    }
+
+    fn c(name: &Path) -> io::Result<CString> {
+        CString::new(name.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name holding a NUL"))
+    }
+
+    /// The directory `name` under `at`, opened without following a link.
+    pub fn open_dir(at: RawFd, name: &Path) -> io::Result<OwnedFd> {
+        let name = c(name)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `name` is a NUL-terminated string that outlives the call,
+        // and `at` is `AT_FDCWD` or a descriptor the caller holds open.
+        let fd = unsafe { libc::openat(at, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `openat` returned a fresh descriptor nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// What `name` under `at` is, the link itself rather than its target;
+    /// `None` when there is no such entry.
+    pub fn kind(at: RawFd, name: &Path) -> io::Result<Option<Kind>> {
+        let name = c(name)?;
+        // SAFETY: an all-zero `stat` is a valid value of that plain struct.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `name` outlives the call, `st` is a valid place to write,
+        // and `at` is a descriptor the caller holds open.
+        let rc = unsafe { libc::fstatat(at, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(e)
+            };
+        }
+        Ok(Some(match st.st_mode & libc::S_IFMT {
+            libc::S_IFDIR => Kind::Dir,
+            libc::S_IFREG => Kind::File,
+            _ => Kind::Other,
+        }))
+    }
+
+    /// Remove the entry `name` under `at` — itself, never a link's target.
+    pub fn unlink(at: RawFd, name: &Path) -> io::Result<()> {
+        let name = c(name)?;
+        // SAFETY: `name` outlives the call, and `at` is a descriptor the
+        // caller holds open.
+        if unsafe { libc::unlinkat(at, name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// The files of a pack in the order they are handed to a slot: the pack
@@ -1681,6 +1975,66 @@ fn unique() -> String {
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+/// Whether `id` has the shape [`unique`] gives a name: three runs of digits
+/// joined by `-`.
+fn is_unique(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What removes a git directory a handover set aside: [`remove_set_aside`],
+/// but for a test of what a failure becomes.
+type Remover = fn(&Path) -> std::io::Result<()>;
+
+/// Remove what a handover set aside, whatever modes an agent left on its
+/// directories: [`open_up`] first, then `remove_dir_all`, which removes a
+/// link itself and never what it points at. Something under a set-aside
+/// name that is not a directory is removed as the file or link it is.
+fn remove_set_aside(path: &Path) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    open_up(path);
+    std::fs::remove_dir_all(path)
+}
+
+/// Give the owner read, write and search permission on every directory
+/// under `root`, `root` included, following no link: each entry is read
+/// with `symlink_metadata`, only a directory is changed or descended, and a
+/// link is neither. Best effort: what cannot be changed is left for the
+/// removal to report.
+///
+/// The mode is set by path, between a `symlink_metadata` and a `chmod`
+/// that would follow a link put there in between. Nothing can put one: the
+/// directory was moved beside the mirror, which no container mounts, and
+/// the slot's agent was taken down before the handover began.
+#[cfg(unix)]
+fn open_up(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode | 0o700));
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            stack.extend(entries.flatten().map(|e| e.path()));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn open_up(_root: &Path) {}
 
 /// An index file of one call's own, in the mirror.
 struct Index(PathBuf);
@@ -2265,7 +2619,7 @@ mod tests {
         for name in ["alternates", "http-alternates"] {
             let path = objects.join("info").join(name);
             std::fs::write(&path, "/elsewhere\n").unwrap();
-            let why = plain_object_store(&objects).unwrap_err();
+            let why = plain_object_store(&objects).unwrap_err().to_string();
             assert!(why.contains(&path.display().to_string()), "{why}");
             std::fs::remove_file(&path).unwrap();
         }
@@ -2273,7 +2627,7 @@ mod tests {
         let fifo = objects.join("pack").join("pack-b.idx");
         let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
         assert!(made.success());
-        let why = plain_object_store(&objects).unwrap_err();
+        let why = plain_object_store(&objects).unwrap_err().to_string();
         assert!(
             why.contains("pack-b.idx is neither a file nor a directory"),
             "{why}"
@@ -2283,7 +2637,7 @@ mod tests {
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(outside, objects.join("ab")).unwrap();
-        let why = plain_object_store(&objects).unwrap_err();
+        let why = plain_object_store(&objects).unwrap_err().to_string();
         assert!(
             why.contains("ab is neither a file nor a directory"),
             "{why}"
@@ -2292,7 +2646,7 @@ mod tests {
 
         std::fs::rename(&objects, dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("moved"), &objects).unwrap();
-        let why = plain_object_store(&objects).unwrap_err();
+        let why = plain_object_store(&objects).unwrap_err().to_string();
         assert!(
             why.contains("objects is neither a file nor a directory"),
             "{why}"
@@ -2526,5 +2880,115 @@ mod tests {
         std::fs::set_permissions(&mirrors, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(lock.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A clone of a one-commit repository at `<dir>/slots/one`, opened.
+    fn a_cloned_slot(dir: &Path) -> SlotGit {
+        let origin = dir.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        plain_git(&origin, &["init", "-q", "-b", "main"]);
+        plain_git(&origin, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let slots = dir.join("slots");
+        std::fs::create_dir_all(&slots).unwrap();
+        plain_git(&slots, &["clone", "-q", origin.to_str().unwrap(), "one"]);
+        SlotGit::open(&slots.join("one")).unwrap()
+    }
+
+    fn refused(_: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("refused here"))
+    }
+
+    /// Once the new git directory stands, an old one that cannot be removed
+    /// is a warning naming its path, not an error: the slot is handed over
+    /// all the same. The next handover removes it, and what it left beside
+    /// the mirror with it.
+    #[test]
+    fn an_old_git_directory_that_cannot_be_removed_is_a_warning_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = a_cloned_slot(dir.path());
+        let origin = dir.path().join("origin");
+
+        let left = slot
+            .rebuild_gitdir_removing("main", "main", &origin, refused)
+            .unwrap();
+
+        assert_eq!(left.len(), 1, "{left:?}");
+        let old = &left[0].path;
+        assert!(old.is_dir(), "{old:?}");
+        let name = old.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("one.old-"), "{name}");
+        assert!(is_unique(name.strip_prefix("one.old-").unwrap()), "{name}");
+        assert_eq!(old.parent(), slot.mirror().parent());
+        let said = left[0].said();
+        assert!(said.contains(&old.display().to_string()), "{said}");
+        assert!(said.contains("refused here"), "{said}");
+        // The new one stands.
+        assert_eq!(
+            std::fs::read_to_string(slot.gitdir.join("HEAD")).unwrap(),
+            "ref: refs/heads/main\n"
+        );
+        assert!(slot.gitdir.join("objects/pack").is_dir());
+
+        // An earlier leftover that cannot be removed either is said too.
+        let again = slot
+            .rebuild_gitdir_removing("main", "main", &origin, refused)
+            .unwrap();
+        let mut paths: Vec<&Path> = again.iter().map(|l| l.path.as_path()).collect();
+        paths.retain(|p| p == old);
+        assert_eq!(paths.len(), 1, "{again:?}");
+        assert_eq!(again.len(), 2, "{again:?}");
+
+        let last = slot.rebuild_gitdir("main", "main", &origin).unwrap();
+        assert_eq!(last, Vec::new());
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read_dir(slot.mirror().parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            ["one"]
+        );
+    }
+
+    /// The names a handover gives what it sets aside, and only those.
+    #[test]
+    fn a_set_aside_name_has_the_shape_unique_gives() {
+        assert!(is_unique(&unique()));
+        assert!(is_unique("1-0-2"));
+        for not in ["", "1-2", "1-2-3-4", "1--3", "a-2-3", "1-2-3 ", "-1-2"] {
+            assert!(!is_unique(not), "{not:?}");
+        }
+    }
+
+    /// What `slot reset` can remove is told apart from what it cannot: a
+    /// link inside the store is planted; the store itself a link, or an
+    /// alternate, is a slot shaped otherwise, and no reset touches it.
+    #[test]
+    fn only_what_is_inside_the_object_store_is_planted() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = dir.path().join("objects");
+        std::fs::create_dir_all(objects.join("info")).unwrap();
+        let link = objects.join("ab");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert_eq!(
+            plain_object_store(&objects),
+            Err(Refusal::Planted(link.clone()))
+        );
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(objects.join("info/alternates"), "/elsewhere\n").unwrap();
+        assert!(matches!(
+            plain_object_store(&objects),
+            Err(Refusal::Shaped(_))
+        ));
+        std::fs::remove_file(objects.join("info/alternates")).unwrap();
+
+        std::fs::rename(&objects, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("moved"), &objects).unwrap();
+        assert!(matches!(
+            plain_object_store(&objects),
+            Err(Refusal::Shaped(_))
+        ));
     }
 }

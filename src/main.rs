@@ -1077,6 +1077,13 @@ fn main() -> ExitCode {
                     match slot::reset(&project, &name, &engine, force) {
                         Ok(reset) => {
                             println!("reset     {}", reset.slot.tree.display());
+                            for path in &reset.unplanted {
+                                println!(
+                                    "          removed {} from the object store, neither a file \
+                                     nor a directory — the link itself, not what it points at",
+                                    path.display()
+                                );
+                            }
                             if reset.discarded {
                                 println!("          uncommitted work was discarded");
                             }
@@ -1429,6 +1436,11 @@ fn main() -> ExitCode {
                             }
                             nunki::verify::Step::LeftBehind { role, said } => {
                                 println!("left      the {role:?} run ended — {said}");
+                            }
+                            nunki::verify::Step::GitdirLeft { said } => {
+                                for line in said {
+                                    eprintln!("nunki: warning: {line}");
+                                }
                             }
                             nunki::verify::Step::CampaignEnded { since } => {
                                 println!(
@@ -2251,6 +2263,9 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                 Ok(started) => {
                     let state = started.state;
                     println!("mission {id} started in slot {}", state.slot);
+                    for left in &started.gitdir_left {
+                        eprintln!("nunki: warning: {}", left.said());
+                    }
                     println!(
                         "origin  {}",
                         nunki::run::compared_said(&state.flow.header().base, &started.compared)

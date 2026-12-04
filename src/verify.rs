@@ -83,6 +83,11 @@ pub enum Step {
     /// campaign dies either way. Said rather than not — a slot that went
     /// quiet for an hour with nothing to show for it is worth a sentence.
     CampaignEnded { since: String },
+    /// A launch's handover of the tree set aside the previous git directory
+    /// and could not remove it, nor one an earlier handover left: each is
+    /// said, path and reason ([`crate::git::Leftover::said`]). A warning:
+    /// the new git directory stands, and nothing reads these.
+    GitdirLeft { said: Vec<String> },
     /// The host filled these advisory databases after the slot's profile was
     /// written, and `verify` mounted them before playing a gate: the agent's
     /// container was recreated with them (SPEC 4.4, gate 8).
@@ -492,6 +497,7 @@ pub fn verify_as(
                 state.decided = None;
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
+                steps.extend(gitdir_step(&launched.gitdir_left));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }
@@ -745,6 +751,7 @@ pub fn verify_as(
                 state.app = launched.app;
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
+                steps.extend(gitdir_step(&launched.gitdir_left));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }
@@ -855,6 +862,7 @@ pub fn verify_as(
                 state.app = launched.app;
                 store.save(&state)?;
                 // Before the launch is announced, because it happened first.
+                steps.extend(gitdir_step(&launched.gitdir_left));
                 if let Some(since) = launched.campaign_ended {
                     steps.push(Step::CampaignEnded { since });
                 }
@@ -1886,6 +1894,15 @@ fn ports_step(services: Vec<String>) -> Option<Step> {
     (!services.is_empty()).then_some(Step::PortsDropped { services })
 }
 
+/// The warning a launch owes when its handover set aside a git directory it
+/// could not remove ([`crate::git::Leftover`]), and none when it left
+/// nothing.
+fn gitdir_step(left: &[crate::git::Leftover]) -> Option<Step> {
+    (!left.is_empty()).then(|| Step::GitdirLeft {
+        said: left.iter().map(crate::git::Leftover::said).collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2137,5 +2154,22 @@ mod tests {
             })
         );
         assert_eq!(ports_step(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_launch_warns_of_each_git_directory_it_could_not_remove_and_nothing_when_none() {
+        let left = crate::git::Leftover {
+            path: std::path::PathBuf::from("/slots/.nunki-git/one.old-1-2-3"),
+            why: "Permission denied".to_string(),
+        };
+        assert_eq!(
+            gitdir_step(std::slice::from_ref(&left)),
+            Some(Step::GitdirLeft {
+                said: vec![left.said()]
+            })
+        );
+        assert!(left.said().contains("/slots/.nunki-git/one.old-1-2-3"));
+        assert!(left.said().contains("Permission denied"));
+        assert_eq!(gitdir_step(&[]), None);
     }
 }

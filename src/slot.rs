@@ -43,13 +43,16 @@ pub enum SlotError {
     Unknown(String, PathBuf),
     #[error(
         "slot {name:?} carries {count} commit(s) on {branch} that {repository} does not have; \
-         `nunki mission fetch` first, or say so explicitly"
+         `nunki mission fetch` first, or say so explicitly{removed}"
     )]
     Unfetched {
         name: String,
         branch: String,
         count: usize,
         repository: String,
+        /// What a reset removed from the object store before it refused
+        /// ([`unplanted_said`]): empty when it removed nothing, and for `rm`.
+        removed: String,
     },
     #[error("slot {0:?} has uncommitted work; commit it or discard it first")]
     Dirty(String),
@@ -203,6 +206,10 @@ pub fn reset(
             what: "a mutation campaign is in flight".to_string(),
         });
     }
+    // Before anything reads the slot: a link or a fifo an agent left in its
+    // object store refuses every read, this reset's included, so nothing
+    // else could ever remove it. Removed itself, never followed.
+    let unplanted = git::unplant_objects(&slot.tree)?;
     if !force {
         let missing = git::commits_not_in(&slot.tree, &project.root)?;
         if !missing.is_empty() {
@@ -211,6 +218,7 @@ pub fn reset(
                 branch: git::SlotGit::open(&slot.tree)?.current_branch()?,
                 count: missing.len(),
                 repository: project.root.display().to_string(),
+                removed: unplanted_said(&unplanted),
             });
         }
     }
@@ -269,7 +277,23 @@ pub fn reset(
         taken_down,
         volumes,
         failed,
+        unplanted,
     })
+}
+
+/// What a reset that then refused says of what it had already removed from
+/// the slot's object store ([`git::unplant_objects`]): the slot is
+/// recovered from it either way, and the human is told so.
+fn unplanted_said(unplanted: &[PathBuf]) -> String {
+    if unplanted.is_empty() {
+        return String::new();
+    }
+    let paths: Vec<String> = unplanted.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        ". Before refusing, the reset removed from the slot's object store what no read \
+         gets past, each the link or entry itself and never what it points at: {}",
+        paths.join(", ")
+    )
 }
 
 /// The mission whose run is in progress in slot `name`, if one is.
@@ -555,6 +579,10 @@ pub struct Reset {
     pub volumes: Vec<String>,
     /// The named volumes the engine would not remove, and why.
     pub failed: Vec<(String, String)>,
+    /// What was removed from the slot's object store before it was read
+    /// ([`git::unplant_objects`]): links and other entries that are neither
+    /// a file nor a directory, each removed itself, never followed.
+    pub unplanted: Vec<PathBuf>,
 }
 
 /// The named volumes of a slot whose names are fixed: the clean copy of
@@ -633,6 +661,7 @@ pub fn rm(project: &Project, name: &str, force: bool) -> Result<Slot, SlotError>
                 branch: git::SlotGit::open(&slot.tree)?.current_branch()?,
                 count: missing.len(),
                 repository: project.root.display().to_string(),
+                removed: String::new(),
             });
         }
     }
