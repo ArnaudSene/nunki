@@ -7173,7 +7173,7 @@ fn a_budgeted_campaign_whose_diff_reaches_no_mutant_reads_an_empty_listing() {
 }
 
 /// The tar version the step tests below pin.
-const TAR_PIN: &str = "8.1.2";
+const TAR_PIN: &str = nunki::init::PNPM_TAR;
 
 /// A pnpm install directory, as corepack lays it out, in a temporary home:
 /// the root, and pnpm's `dist`.
@@ -7375,12 +7375,12 @@ fn pnpm_s_bundled_tar_below_the_pin_is_replaced_with_the_pinned_one() {
     assert_eq!(fetched.len(), 1, "{}", played.curl);
     assert!(fetched[0].starts_with("-fsSL -o "), "{}", played.curl);
     assert!(
-        fetched[0].ends_with(" https://registry.npmjs.org/tar/-/tar-8.1.2.tgz"),
+        fetched[0].ends_with(" https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"),
         "{}",
         played.curl
     );
     assert!(
-        played.stdout.contains("tar 7.5.22 replaced with 8.1.2"),
+        played.stdout.contains("tar 7.5.22 replaced with 8.0.2"),
         "{}",
         played.stdout
     );
@@ -7430,11 +7430,11 @@ fn a_tarball_whose_checksum_does_not_match_fails_the_build_and_keeps_pnpm_s_tar(
 }
 
 /// A tar at or above the pin is left alone, never downgraded, and nothing
-/// is fetched. 8.1.10 is above 8.1.2 although it sorts below it as text.
+/// is fetched. 8.0.10 is above 8.0.2 although it sorts below it as text.
 #[cfg(unix)]
 #[test]
 fn a_bundled_tar_at_or_above_the_pin_is_never_downgraded() {
-    for version in [TAR_PIN, "8.1.10", "8.2.0", "9.0.0"] {
+    for version in [TAR_PIN, "8.0.10", "8.1.2", "9.0.0"] {
         let (dir, dist) = pnpm_dist();
         npm_package(&dist.join("node_modules/tar"), "tar", version);
         npm_package(&dist.join("node_modules/node-gyp"), "node-gyp", "12.3.0");
@@ -7625,4 +7625,179 @@ fn a_bundled_tar_whose_version_cannot_be_read_is_kept_with_a_warning() {
         played.stderr
     );
     assert!(played.curl.is_empty(), "{}", played.curl);
+}
+
+/// The Dockerfiles of the `next` fragment that carry `NEXT_TOOLS`: the
+/// image's own and the add-on another stack's image takes.
+fn next_dockerfiles() -> Vec<(&'static str, String)> {
+    nunki::init::fragment("next")
+        .into_iter()
+        .filter(|(name, _, _)| *name == "Dockerfile" || *name == nunki::project::ADDON_FILE)
+        .map(|(name, body, _)| (name, body))
+        .collect()
+}
+
+/// The pnpm tar step as `dockerfile` carries it: from its comment to the
+/// last continued line of its `RUN`.
+fn tar_step_in(dockerfile: &str) -> String {
+    let start = dockerfile
+        .find("# pnpm's bundled node-tar")
+        .expect("the Dockerfile carries the pnpm tar step");
+    let mut step = String::new();
+    let mut in_run = false;
+    for line in dockerfile[start..].lines() {
+        step.push_str(line);
+        step.push('\n');
+        in_run |= line.starts_with("RUN ");
+        if in_run && !line.ends_with('\\') {
+            break;
+        }
+    }
+    step
+}
+
+/// `text`, standard base64 with its padding, decoded.
+fn base64_decoded(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bits = 0u32;
+    let mut held = 0;
+    let mut out = Vec::new();
+    for c in text.trim_end_matches('=').bytes() {
+        let value = ALPHABET
+            .iter()
+            .position(|&a| a == c)
+            .expect("standard base64") as u32;
+        bits = (bits << 6) | value;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    out
+}
+
+/// Both Next.js Dockerfiles replace pnpm's tar, with the pinned release and
+/// its checksum, once corepack has prepared pnpm and handed it to every
+/// user, and before anything else runs: one step, the same in both.
+#[test]
+fn the_next_image_and_its_add_on_replace_pnpm_s_tar_right_after_corepack_prepares_it() {
+    let expected = nunki::init::pnpm_tar_step(nunki::init::PNPM_TAR, nunki::init::PNPM_TAR_SHA512);
+    let dockerfiles = next_dockerfiles();
+    assert_eq!(dockerfiles.len(), 2, "{dockerfiles:?}");
+    for (name, text) in dockerfiles {
+        assert_eq!(
+            text.matches("# pnpm's bundled node-tar").count(),
+            1,
+            "{name}: {text}"
+        );
+        let step = tar_step_in(&text);
+        assert_eq!(step.trim_end(), expected.trim_end(), "{name}");
+        let at = text.find(&step).unwrap();
+        let prepared = text
+            .find(" && chmod -R a+rX /opt/corepack \\\n && pnpm --version\n")
+            .unwrap_or_else(|| panic!("{name}: corepack prepares no pnpm: {text}"));
+        let browser = text
+            .find("# Chromium for the integrator's battery")
+            .unwrap();
+        assert!(prepared < at, "{name}: the step runs before pnpm exists");
+        assert!(
+            at < browser,
+            "{name}: the step comes after something it should precede"
+        );
+        // As root: no `USER` before it, or `USER root` the last one.
+        if let Some(user) = text[..at].rfind("\nUSER ") {
+            assert!(
+                text[user + 1..].starts_with("USER root\n"),
+                "{name}: the step does not run as root"
+            );
+        }
+    }
+}
+
+/// The pin is tar 8.0.2, the oldest release that clears every advisory the
+/// image scan reports on pnpm's tar, and its checksum is the npm registry's
+/// `dist.integrity` for that tarball, as the owner measured it on
+/// 2026-12-04, decoded from base64.
+#[test]
+fn the_pinned_tar_is_8_0_2_and_its_checksum_is_the_registry_s_integrity() {
+    assert_eq!(nunki::init::PNPM_TAR, "8.0.2");
+    let integrity =
+        "1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==";
+    let hex: String = base64_decoded(integrity)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hex.len(), 128);
+    assert_eq!(nunki::init::PNPM_TAR_SHA512, hex);
+}
+
+/// Played from the Next.js Dockerfile as it ships: a pnpm whose install
+/// directory is not where corepack puts it fails the build, loudly.
+#[cfg(unix)]
+#[test]
+fn the_next_image_fails_its_build_when_pnpm_is_not_where_corepack_puts_it() {
+    for (name, text) in next_dockerfiles() {
+        let (dir, dist) = pnpm_dist();
+        std::fs::remove_dir_all(dist.parent().unwrap()).unwrap();
+        let (tarball, _) = tar_tarball(dir.path(), TAR_PIN);
+
+        let played = play_tar_step(dir.path(), &tar_step_in(&text), &tarball, "22.12.0", true);
+
+        assert_eq!(played.status, Some(1), "{name}: {}", played.stdout);
+        assert!(
+            played.stderr.contains("corepack's layout changed"),
+            "{name}: {}",
+            played.stderr
+        );
+    }
+}
+
+/// Played from the Next.js Dockerfile as it ships: a pnpm that already
+/// bundles a tar above the pin keeps it.
+#[cfg(unix)]
+#[test]
+fn the_next_image_never_downgrades_a_tar_above_the_pin() {
+    for (name, text) in next_dockerfiles() {
+        let (dir, dist) = pnpm_dist();
+        npm_package(&dist.join("node_modules/tar"), "tar", "8.0.10");
+        npm_package(&dist.join("node_modules/node-gyp"), "node-gyp", "12.3.0");
+        let (tarball, _) = tar_tarball(dir.path(), TAR_PIN);
+
+        let played = play_tar_step(dir.path(), &tar_step_in(&text), &tarball, "22.12.0", true);
+
+        assert_eq!(played.status, Some(0), "{name}: {}", played.stderr);
+        assert_eq!(npm_version(&dist.join("node_modules/tar")), "8.0.10");
+        assert!(played.curl.is_empty(), "{name}: {}", played.curl);
+    }
+}
+
+/// Played from the Next.js Dockerfile as it ships, on pnpm 12.16.1's tar
+/// 7.5.22: it fetches tar 8.0.2 by its exact name, and a tarball that is not
+/// the registry's — this test's stand-in — fails the build and leaves pnpm's
+/// tar as it was. The checksum the image holds is the one it checks.
+#[cfg(unix)]
+#[test]
+fn the_next_image_fetches_the_pinned_tar_and_refuses_one_whose_checksum_differs() {
+    for (name, text) in next_dockerfiles() {
+        let (dir, dist) = pnpm_dist();
+        npm_package(&dist.join("node_modules/tar"), "tar", "7.5.22");
+        npm_package(&dist.join("node_modules/node-gyp"), "node-gyp", "12.3.0");
+        let (tarball, stand_in) = tar_tarball(dir.path(), TAR_PIN);
+        assert_ne!(stand_in, nunki::init::PNPM_TAR_SHA512);
+
+        let played = play_tar_step(dir.path(), &tar_step_in(&text), &tarball, "22.12.0", true);
+
+        assert_ne!(played.status, Some(0), "{name}: {}", played.stdout);
+        assert!(
+            played
+                .curl
+                .trim_end()
+                .ends_with(" https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"),
+            "{name}: {}",
+            played.curl
+        );
+        assert_eq!(npm_version(&dist.join("node_modules/tar")), "7.5.22");
+    }
 }

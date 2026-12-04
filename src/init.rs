@@ -964,7 +964,7 @@ fn addon_next() -> String {
     [
         ADDON_NEXT_HEAD,
         &osv_scanner_install(OSV_STAGE_NEXT),
-        NEXT_TOOLS,
+        &next_tools(),
         "USER agent\n",
         NEXT_AGENT,
     ]
@@ -3593,9 +3593,36 @@ RUN set -eu; \
 const DOCKERFILE_NEXT_BETWEEN: &str = r##"
 "##;
 
-/// pnpm, Chromium and the removal of npm, as root: shared by the Next.js
-/// image and the Next.js add-on, so the two cannot drift.
-const NEXT_TOOLS: &str = r##"# pnpm, baked in rather than fetched on first use.
+/// pnpm, its bundled tar replaced, Chromium and the removal of npm, as root:
+/// shared by the Next.js image and the Next.js add-on, so the two cannot
+/// drift.
+fn next_tools() -> String {
+    [
+        NEXT_PNPM,
+        &pnpm_tar_step(PNPM_TAR, PNPM_TAR_SHA512),
+        NEXT_BROWSER_AND_NPM,
+    ]
+    .concat()
+}
+
+/// The node-tar release that replaces the one pnpm bundles (see
+/// [`pnpm_tar_step`]). 8.0.2 is the oldest release that clears the 19
+/// advisories OSV lists on tar 7.5.24, GHSA-7c32-79xj-j3jp included, which
+/// only 8.0.2 fixes; it was published on 2026-11-28. 8.1.2 was passed over:
+/// published on 2026-12-03, the day before this pin, it had had the least
+/// time for a compromised publish to be caught. The pin moves forward with
+/// pnpm: raise it, with [`PNPM_TAR_SHA512`], when an advisory reaches
+/// 8.0.2 or a newer default `ARG PNPM` bundles a newer tar.
+pub const PNPM_TAR: &str = "8.0.2";
+
+/// The SHA-512 of the npm registry's `tar-8.0.2.tgz`, in hex: its
+/// `dist.integrity`, `sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==`,
+/// decoded. The owner measured it on 2026-12-04: `shasum -a 512` of the
+/// downloaded tarball gives this same digest.
+pub const PNPM_TAR_SHA512: &str = "d6478bfdd0555f0ce58938a756320b795fea6762b734d545a60e093358774443942456a648b666cd56c22574ba985f75fff37049a09b43482a98dc3313e13108";
+
+/// pnpm, through corepack, prepared as root and handed to every user.
+const NEXT_PNPM: &str = r##"# pnpm, baked in rather than fetched on first use.
 #
 # `corepack enable` only enables it: the binary is downloaded from
 # `registry.npmjs.org` the first time it runs, into the **calling user's**
@@ -3610,6 +3637,10 @@ RUN corepack enable pnpm \
  && chmod -R a+rX /opt/corepack \
  && pnpm --version
 
+"##;
+
+/// Chromium for the integrator's battery, then npm's removal.
+const NEXT_BROWSER_AND_NPM: &str = r##"
 # Chromium for the integrator's battery, installed here and nowhere else.
 #
 # Playwright downloads its browsers from its own CDN, which no role's
@@ -3695,8 +3726,9 @@ pub fn pnpm_tar_step(pin: &str, sha512_hex: &str) -> String {
 /// [`pnpm_tar_step`]'s text. One `RUN`, which Docker joins into one line: no
 /// comment inside it, and every command ends with `;`.
 const PNPM_TAR_STEP: &str = r##"# pnpm's bundled node-tar, replaced with one that carries its fixes: see
-# `pnpm_tar_step` in nunki's `src/init.rs` for the rule. It can go once the
-# default `PNPM` above bundles tar 8.0.2 or later.
+# `pnpm_tar_step` in nunki's `src/init.rs` for the rule. The pinned tar moves
+# forward with pnpm, and the step can go once the default `PNPM` above
+# bundles tar 8.0.2 or later.
 RUN set -eu; \
     pin='@PIN@'; sum='@SHA512@'; gyps=' @NODE_GYPS@ '; \
     dist="${COREPACK_HOME}/v1/pnpm/${PNPM}/dist"; \
@@ -3772,7 +3804,7 @@ fn dockerfile_next() -> String {
         DOCKERFILE_NEXT_BASE,
         &osv_scanner_install(OSV_STAGE_NEXT),
         DOCKERFILE_NEXT_BETWEEN,
-        NEXT_TOOLS,
+        &next_tools(),
         DOCKERFILE_NEXT_USER,
         NEXT_AGENT,
     ]
