@@ -272,6 +272,8 @@ section 3.1 doit exister quel que soit l'exécutant :
 | réseau | le **pare-feu du conteneur** (4.1 bis) : un **sidecar** qui possède l'espace réseau et détient seul les capacités, l'agent qui le rejoint sans aucune ; règles non posées = agent qui ne démarre pas ; le port 53 détourné vers un résolveur **filtrant** qui ne relaie jamais ; aucune plage privée ouverte ; liste blanche par rôle | rien ici ne protège du contenu qu'un domaine autorisé sert. Les adresses suivent les réponses DNS, donc un CDN qui bouge reste joignable ; `nunki check` sonde de l'intérieur |
 | exécuter du code sur l'hôte par la configuration git du slot | aucun git de `nunki` ne tourne dans un slot : un **miroir** à côté du slot, hors de tout montage, écrit par l'hôte seul, reçoit ses commits par un fetch qui hache chaque objet ; ses refs sont lues dans leurs fichiers, avec une borne de taille ; configuration système et globale coupées, aucune variable `GIT_*` héritée, objets de remplacement ignorés. Aucun git n'est lancé dans l'arbre du slot : un gitlink est refusé et la descente dans les sous-modules coupée ; un slot dont le magasin d'objets nomme des alternates, ou porte autre chose que des fichiers et des répertoires ordinaires, est refusé avant d'être lu | un humain qui lance `nunki` depuis l'intérieur d'un slot y lance `git rev-parse`, qui lit sans exécuter. Un fichier spécial (une FIFO) dans un dépôt imbriqué non suivi peut bloquer la porte 1 : c'est la disponibilité, pas l'exécution |
 | démarrer un conteneur avec le pouvoir du moteur par le fichier de services du projet | le fichier est à l'humain : il est lu au commit d'où part la branche de la mission, par le miroir, jamais dans l'arbre ni dans les commits de la branche, et la porte 4 refuse tout commit d'agent qui le touche ; il est relu dans un **modèle fermé** dont `nunki` émet son propre rendu (aucune clé hors modèle, aucune interpolation, aucune fonctionnalité YAML qui porte un sens au-delà du parseur) ; un profil ne lève ce rendu que si un humain en a approuvé l'empreinte (`nunki services --approve`, conservée dans `hq/services.json`, jamais monté) ; les services sont clôturés par `nunki` (4.1 bis) | un humain qui approuve sans lire le rendu ; un humain malveillant qui écrit dans le HQ |
+| configurer le harnais d'un autre rôle ou d'une autre mission | le harnais démarre hors de l'arbre, dans un répertoire en lecture seule qui ne porte que le lien vers `AGENTS.md` ; son état, les caches et les répertoires d'écriture de la sécurité sont des volumes par cadrage de mission et par rôle | du code de l'arbre exécuté dans le conteneur d'un rôle — un `build.rs`, un test, le script de lancement — peut encore écrire l'état du harnais **de ce rôle** pendant son run ; il se voit dans le diff, et seule la séparation du harnais et du code qu'il exécute le fermerait |
+| qu'un rôle transmette au suivant ce qui n'est pas dans son commit | l'arbre est passé à son commit et son répertoire git reconstruit depuis le miroir à chaque changement de rôle et au démarrage d'une mission ; l'état du harnais et les caches sont par cadrage de mission et par rôle | le code du commit lui-même — un `build.rs`, un test, le script de lancement — s'exécute dans le conteneur du rôle suivant ; il est dans le diff, et seule la séparation du harnais et du code qu'il exécute le fermerait. `/work/proof` reste propre au slot |
 | question bloquante | le mode sans interface (4.3) : ce qui aurait demandé est refusé ; le contrat de run et le journal | — |
 
 Un hook, un plugin ou un réglage de harnais peut **doubler** une de ces lignes
@@ -307,6 +309,9 @@ portes restent l'application de la règle.
 2. Il ne supprime jamais un fichier qu'il n'a pas créé — et un slot, qu'il a
    créé, n'est pas supprimé ni remis à zéro tant qu'il porte des commits non
    rapatriés : `nunki slot rm` et `reset` refusent, et nomment la branche.
+   Archiver une mission ne supprime rien, ses volumes compris : `nunki slot
+   reset` les retire, pour toutes les missions du slot, et `nunki slot rm`
+   ne les retire pas.
 3. Il n'écrase jamais un fichier qu'un humain est censé éditer. S'il a une
    version nouvelle à proposer, il la dépose à côté.
 4. Il ne décide pas du `.gitignore` du projet. Il peut poser un
@@ -357,10 +362,10 @@ bibliothèque.
 
 | élément | forme | lu par |
 |---|---|---|
-| les règles du lieu | `AGENTS.md` à la racine (et par zone), **au projet** : il porte les règles du projet, et rien de `nunki`. Ce que `nunki` exige de ses agents — le contrat de run, ce qui leur est interdit, les branches et les chemins que le projet protège, son fichier de services — voyage dans le **prompt de rôle** (4.3), donné à chaque run quel que soit le harnais (Claude Code le reçoit par `--append-system-prompt-file`), qui leur dit aussi de lire `AGENTS.md` : un projet qui garde le sien n'en perd rien, et l'agent n'a pas à lire `nunki.yaml`, qu'aucun conteneur ne monte. Claude Code lit `AGENTS.md` seul (documenté depuis sa version 2.1.277), sauf là où un `CLAUDE.md` le précède — `CLAUDE.md`, `.claude/CLAUDE.md`, ou un `CLAUDE.local.md` commité, un slot n'étant qu'un clone : celui-là est lu à sa place, et `AGENTS.md` ne l'est que s'il l'importe (`@AGENTS.md`) ou en est un lien. `nunki init` écrit un `CLAUDE.md` absent comme ce seul import, qui sert un Claude Code plus ancien et n'est jamais lu deux fois par un récent. Un `CLAUDE.md` existant n'est pas écrasé (3.3) : `init` signale l'import qui manque, et **`nunki check` est rouge** tant qu'aucun `CLAUDE.md` présent ne l'importe — sinon `mission start` partirait sans les règles du projet. Sans `AGENTS.md`, rien n'est rouge : le projet n'énonce pas de règles à lui. Un `AGENTS.md` qui contredit le prompt de rôle n'est pas arbitré par `nunki` : le conteneur et les portes tranchent, et ce qu'ils ne vérifient pas n'est qu'espéré | tous les harnais qui le supportent, Claude Code compris ; l'agent, sur l'ordre du prompt de rôle |
+| les règles du lieu | `AGENTS.md` à la racine (et par zone), **au projet** : il porte les règles du projet, et rien de `nunki`. Ce que `nunki` exige de ses agents — le contrat de run, ce qui leur est interdit, les branches et les chemins que le projet protège, son fichier de services — voyage dans le **prompt de rôle** (4.3), donné à chaque run quel que soit le harnais (Claude Code le reçoit par `--append-system-prompt-file`), qui leur dit aussi de lire `AGENTS.md` : un projet qui garde le sien n'en perd rien, et l'agent n'a pas à lire `nunki.yaml`, qu'aucun conteneur ne monte. Le harnais d'un agent démarre hors de l'arbre (4.3), où `nunki` lie l'`AGENTS.md` de l'arbre : Claude Code le lit là (depuis sa version 2.1.277, à travers le lien, mesuré sur 2.1.331), et aucun `CLAUDE.md` de l'arbre ne le précède ni n'est lu. `nunki init` écrit encore un `CLAUDE.md` absent comme ce seul import, pour un Claude Code qu'un humain lance dans le dépôt. **`nunki check` est rouge** si l'adaptateur ne mène pas le harnais à `AGENTS.md`, et **orange** pour un `CLAUDE.md` de l'arbre qui dit plus que l'import : ce qu'il dit de plus n'atteint aucun agent. Sans `AGENTS.md`, rien n'est rouge : le projet n'énonce pas de règles à lui. Un `AGENTS.md` qui contredit le prompt de rôle n'est pas arbitré par `nunki` : le conteneur et les portes tranchent, et ce qu'ils ne vérifient pas n'est qu'espéré | tous les harnais qui le supportent, Claude Code compris ; l'agent, sur l'ordre du prompt de rôle, qui lui dit aussi de lire l'`AGENTS.md` de chaque répertoire où il travaille |
 | les compétences | `SKILL.md`, standard ouvert (agentskills.io) adopté par OpenCode, Codex, Gemini CLI, Cursor, Copilot et d'autres ; il peut porter des choses essentielles | les harnais |
 | la mission | un dossier **au HQ, hors de l'arbre git** (voir les montages) : `MISSION.md`, `FOLLOWUP_HQ.md` et `MUTANTS.json` (à l'humain et au HQ, lecture seule pour l'agent), `JOURNAL.md`, `VERDICT.json` (à l'agent), `PR.md` (au codeur et à l'intégrateur ; en lecture seule pour l'agent sécurité), `MUTANTS.triage.json` (au codeur seul ; en lecture seule pour l'intégrateur et l'agent sécurité) — la même forme pour les trois rôles | l'agent qui la porte, le HQ |
-| le bloc structuré de `MISSION.md` | un en-tête YAML que `nunki` lit, valide et **fige dans son état à la validation humaine** : forme (`integration`, `security`), rôle, branche, base, **la liste des lots** (un identifiant et un titre chacun — c'est elle qui donne « un run par lot » et qui fait refuser un `VERDICT.json` écrit avant que le dernier lot ait son entrée « fini » dans le journal), borne de volets, tentatives par lot, délais, script de lancement, **niveau d'exigence** (`rigor:`, pris de `--rigor`, sinon de `nunki.yaml`, sinon `critical`) et **seuil de mutation** (`mutation_threshold:`, figé depuis `nunki.yaml` avec lui ; un en-tête plus ancien qui ne le porte pas lit celui du projet), **modèle** (`model:`, quand le harnais en prend un ; `nunki.yaml` le déclare pour le projet et l'en-tête le raffine), et pour une mission d'intégration les **services** (réseau nommé, adresses, domaines, et `shared: true` pour un fournisseur réel, que les autres missions attendent — 7) et les **fichiers d'identifiants** montés. La prose du gabarit vient après, pour l'agent. L'agent ne peut pas l'écrire, et `nunki` ne le relit pas en cours de mission | `nunki`, puis l'agent |
+| le bloc structuré de `MISSION.md` | un en-tête YAML que `nunki` lit, valide et **fige dans son état à la validation humaine** : forme (`integration`, `security`), rôle, branche, base, **la liste des lots** (un identifiant et un titre chacun — c'est elle qui donne « un run par lot » et qui fait refuser un `VERDICT.json` écrit avant que le dernier lot ait son entrée « fini » dans le journal), borne de volets, tentatives par lot, délais, script de lancement, **niveau d'exigence** (`rigor:`, pris de `--rigor`, sinon de `nunki.yaml`, sinon `critical`) et **seuil de mutation** (`mutation_threshold:`, figé depuis `nunki.yaml` avec lui ; un en-tête plus ancien qui ne le porte pas lit celui du projet), **modèle** (`model:`, quand le harnais en prend un ; `nunki.yaml` le déclare pour le projet et l'en-tête le raffine), et pour une mission d'intégration les **services** (réseau nommé, adresses, domaines, et `shared: true` pour un fournisseur réel, que les autres missions attendent — 7) et les **fichiers d'identifiants** montés. La prose du gabarit vient après, pour l'agent. L'agent ne peut pas l'écrire, et `nunki` ne le relit pas en cours de mission. L'état d'une mission porte aussi une **valeur propre à son cadrage** — douze chiffres hexadécimaux tirés au premier lancement, figés dans son état et relus par chaque run, volet et tour de sécurité. Les volumes qu'un run écrit hors de l'arbre portent son nom : un identifiant redevient libre quand sa mission est archivée ou que son dossier est supprimé à la main, et une mission recadrée sous le même identifiant ne monte jamais les volumes de la première. | `nunki`, puis l'agent |
 | le verdict | `VERDICT.json` dans le dossier de mission : `{ role, verdict, head, date, report }`, écrit par l'agent à la fin de son dernier run ; `nunki` le refuse si `head` n'est pas le `HEAD` réel de la branche. **`nunki` le vide avant de lancer chaque run** (zéro octet, comme à la création du dossier), puis de nouveau une fois retiré le conteneur du rôle précédent, qui le monte en écriture, juste avant que l'application et l'agent démarrent. Cela vaut pour chaque rôle, lot, volet et tour, et pour chaque verbe qui lance un run. Un run repris après une coupure (la fenêtre du compte, un conteneur perdu, l'attente du harnais) garde le fichier : c'est le même run, son agent a pu l'écrire avant la coupure, et aucun autre rôle n'a tourné entre-temps. Reprendre la session du harnais ne fait pas d'un run une reprise : un nouveau lot, un volet ou un nouveau tour de sécurité qui la reprend est un nouveau run, et trouve le fichier vide | `nunki` |
 | le contrat de run | un run par lot (4.3) : ce qu'un run doit avoir produit avant de sortir — le lot commité et prouvé ou l'échec dit, arbre commitable, bloc `ÉTAT DE REPRISE` en tête du journal (écrit aussi toutes les 45 minutes en cours de run), et pour le dernier lot le verdict. Pour le codeur, ce bloc se termine par la ligne `Lot: <lot> — done`, `Lot: <lot> — failed: <raison>`, ou — seulement quand le lot est fini hormis des survivants dont il ne peut pas donner l'équivalence — `Lot: <lot> — awaits ruling: <quoi>`, chaque identifiant de survivant entre accents graves dans `<quoi>` : la seule que `nunki` lise pour savoir le lot fini | l'agent, par `MISSION.md` ; `nunki`, à la sortie et aux checkpoints |
 | les chemins protégés | une liste déclarative par projet, **deux modes** : refuser, refuser seulement si le fichier existe déjà sur la base. Le mode « demander » a disparu : rien ne peut demander en autonome | la porte de périmètre, et l'adaptateur harnais s'il double ; le codeur, par son prompt de rôle, qui les nomme parce que `nunki.yaml` n'est pas dans son conteneur |
@@ -381,6 +386,10 @@ lecture seule, et la porte « arbre propre » ne doit pas le voir.
 | système (intégrateur) | lecture-écriture | idem, sauf `MUTANTS.triage.json`, en lecture seule : **trois fichiers en écriture** (`JOURNAL.md`, `PR.md`, `VERDICT.json`) | les fichiers nommés par la mission, en lecture seule, depuis le dossier réservé | ceux de la mission, à côté |
 | système (sécurité) | **lecture seule**, plus les répertoires d'écriture déclarés par la stack en volumes | idem, sauf `PR.md` et `MUTANTS.triage.json`, en lecture seule : **deux fichiers en écriture** (`JOURNAL.md`, `VERDICT.json`) | idem | idem, jamais arrêtés depuis le profil précédent |
 | interactif (HQ) | lecture-écriture | tout `~/.nunki/<projet>/` | ce que l'humain décide | ce que l'humain décide |
+
+Dans chaque profil où tourne un harnais,
+`~/.nunki/<projet>/hq/start/<slot>/` est monté en lecture seule à
+`/nunki/start`, le répertoire où le harnais démarre (4.3).
 
 **Le dossier de mission vit au HQ, pas dans le slot.** Il est sous
 `~/.nunki/<projet>/hq/missions/<id>/` et monté dans le conteneur, plutôt que
@@ -645,9 +654,14 @@ fichier qui ne se lit pas. **Le moteur refuse de
 supprimer un volume qu'un conteneur monte**, et un reset qui avalait ce refus
 comme « aucun volume de ce nom » laissait les caches en place. Le reset
 descend donc d'abord les conteneurs du slot — les conteneurs seulement,
-jamais un volume —, puis supprime ses volumes nommés **par leur nom**, en
-distinguant « aucun volume de ce nom » d'un refus. Un volume qu'il n'a pas pu
-supprimer est nommé, et le verbe sort en erreur.
+jamais un volume —, puis supprime ses volumes nommés : ceux que le moteur
+liste pour le projet Compose du slot (par les étiquettes que Compose pose
+sur ce qu'il crée) et dont le nom déclaré est celui du slot — nom fixe, ou
+préfixe par mission —, retirés par le nom que le moteur leur donne, en
+distinguant « aucun volume de ce nom » d'un refus. Ceux d'une mission dont
+le dossier et l'état ont disparu en sont ; les volumes des services du
+projet n'en sont jamais. Un volume qu'il n'a pas pu supprimer est nommé, et
+le verbe sort en erreur.
 
 **Pourquoi un seul verbe.** Cette phase est une seule machine à états —
 codeur, puis intégrateur, puis sécurité, avec des retours en arrière — et si
@@ -697,6 +711,30 @@ commits ne bougent jamais entre slots ; ils ne sortent du slot que par
 `nunki mission fetch`, vers le dépôt principal, au moment du push. « Un slot =
 un clone, un conteneur » devient « un slot = un clone, des volumes, un
 conteneur d'agent à la fois ».
+
+**L'arbre du slot est passé à son commit.** Ce qu'un run laisse dans l'arbre
+hors du commit qu'il remet — fichiers non suivis, ignorés, qui s'ignorent
+eux-mêmes, sorties de build, et tout ce que le répertoire git de l'arbre
+contient et qu'un git exécute ou lit — n'atteint aucun run d'un autre rôle
+ni d'une autre mission. Au démarrage d'une mission et à chaque changement de
+rôle, une fois le conteneur du rôle précédent retiré et avant que rien ne
+lise l'arbre, `nunki` **reconstruit le répertoire git du slot depuis le
+miroir**, que nul run n'écrit : `HEAD` sur la branche de la mission ; une
+configuration écrite par `nunki` (format d'objets du miroir,
+`core.filemode`, `core.ignorecase` et `core.precomposeunicode` lus dans la
+configuration du miroir, `origin` tel que `nunki` le nomme) ; un pack, tiré
+du miroir, des objets atteignables depuis le commit remis et depuis la
+pointe de la base ; `refs/heads/<branche>` au commit remis ;
+`refs/remotes/origin/<base>` à ce que `fetch_origin` a ramené en dernier,
+jamais à ce que dit le slot ; l'index. Rien d'autre n'est gardé — ni notes,
+étiquettes, autres branches, refs de remplacement, opération en cours,
+`modules/`, `worktrees/`, `shallow`, hooks, ni configuration du slot. Puis
+il ramène l'arbre exactement à ce commit (`read-tree --reset -u`, `clean
+-xdff`, depuis le miroir). Entre deux runs d'un même rôle du même cadrage,
+rien n'est touché : un run relancé garde son travail non commité et une
+opération en cours. Le HQ note à qui l'arbre a été passé
+(`hq/handed/<slot>`). Le prix : un `target/` froid et un pack de
+l'historique à chaque passage ; le slot ne garde qu'une branche.
 
 **Un slot est un clone et un miroir.** L'arbre du slot est monté dans le
 conteneur de l'agent, son `.git` compris : l'agent y commite, et il y écrit
@@ -864,7 +902,9 @@ arrêté. Trois règles, et une seule mécanique quelle que soit la forme de la 
 3. **L'arbre reste en lecture seule pour la sécurité**, et c'est le fragment
    de stack qui déclare les **répertoires que l'exécution doit pouvoir
    écrire** (`target/`, `.next/`, caches), montés comme volumes propres au
-   profil. Ce qui n'est pas déclaré reste fermé.
+   profil et au cadrage de la mission
+   (`nunki-<slot>-security.<mission>.<cadrage>.<chemin>`). Ce qui n'est pas
+   déclaré reste fermé.
 
    **Deux conditions, et il faut les deux.** Un
    volume nommé monté sur un sous-chemin d'un bind en lecture seule :
@@ -1042,9 +1082,15 @@ l'intégrateur), `mutation.sh` (commande de mutation, qui reçoit dans
 `writable.txt` (les répertoires qu'une exécution doit pouvoir écrire quand
 l'arbre est en lecture seule), `caches.txt` (les caches que la chaîne d'outils
 tient **hors de l'arbre** — registre de paquets, cache de compilation — un
-chemin absolu par ligne, chacun gardé comme volume nommé par slot ; c'est la
-stack qui les nomme, parce qu'un chemin comme `/home/agent/.cargo/registry`
-monté par le cœur pour toute stack donnerait à un projet Python un volume
+chemin absolu par ligne, chacun gardé comme volume nommé **par cadrage de
+mission et par rôle**
+(`nunki-<slot>-cache.<mission>.<cadrage>.<rôle>.<chemin>`) : un cache qu'un
+rôle écrit — ou que du code de l'arbre écrit pendant son run — n'est lu ni
+par un autre rôle ni par une autre mission, y compris une mission recadrée
+sous le même identifiant. Le prix : des caches froids à chaque mission et à
+chaque rôle ; c'est la stack qui les nomme, parce qu'un chemin comme
+`/home/agent/.cargo/registry` monté par le cœur pour toute stack donnerait
+à un projet Python un volume
 `cargo` vide et aucun pour pip), `perimeter.yaml` (zone de
 tests pour une mission de tests), `advisories.txt` (où la base d'avis de la
 stack vit **sur l'hôte**, puis la commande qui la remplit ; fichier plat,
@@ -1458,7 +1504,7 @@ tient qu'une valeur `Box<dyn Harness>` choisie par `nunki.yaml` ou par la missio
 
 | `nunki` a besoin de | l'adaptateur sait, et `nunki` ignore |
 |---|---|
-| `provision()` — préparer l'image et le volume du harnais | ce qu'il faut installer, où vit la config (un volume nommé par slot, parce que la reprise de session en dépend), comment se **connecter sans interface**, et comment le harnais lit `AGENTS.md` |
+| `provision()` — préparer l'image et le volume du harnais | ce qu'il faut installer, où vit la config (un volume nommé **par cadrage de mission et par rôle**, `nunki-<slot>-harness.<mission>.<cadrage>.<rôle>`, parce que la reprise de session en dépend et qu'un réglage, un hook ou une mémoire qu'un rôle y laisse ne doit configurer le harnais d'aucun autre rôle ni d'aucune autre mission ; le harnais y garde tout son état — `CLAUDE_CONFIG_DIR` pour Claude Code), comment se **connecter sans interface**, et comment le harnais lit `AGENTS.md` |
 | `launch(role, mission, resume) -> RunHandle` — lancer un run | la ligne de commande d'une session **sans interface** avec sortie structurée, la reprise par identifiant de session (imposé par `nunki`, pas lu après coup), les drapeaux qui font qu'une permission est **refusée et non redemandée en boucle** |
 | `state(handle) -> Running \| Finished(Outcome)` | son flux structuré et son code de sortie ; le panneau tmux en dernier recours pour un harnais qui n'a rien d'autre |
 | `Outcome` — classer la fin d'un run | **fini**, **échoué pour une cause du harnais** (quota, jeton expiré, réseau, plantage) ou **échoué pour une cause de la mission**. La distinction compte : un run tombé pour quota est rejoué, il ne consomme pas un volet |
@@ -1478,7 +1524,7 @@ et reprise de session, vérifié sur leur documentation :
 
 | harnais | run | sortie | reprise | connexion sans interface | ce qu'il faut savoir |
 |---|---|---|---|---|---|
-| Claude Code | `claude -p` | `--output-format json` / `stream-json` | `--resume <id>`, `--session-id` pour imposer l'identifiant | jeton de longue durée (`claude setup-token`, **un navigateur et un humain une fois par an**) ou clé d'API (facturation API) | le mode de permission par défaut refuse mais laisse l'agent réessayer : `--permission-mode` et `--permission-prompts none` sont nécessaires. **Le mode est déclaré par le projet (`permission_mode:` dans `nunki.yaml`), `auto` par défaut** : `auto` laisse un classifieur décider et pousse l'agent à continuer plutôt qu'à s'arrêter pour une question ; `dontAsk` n'autorise que le pré-approuvé et refuse le reste, ce qui est plus strict mais fait finir un run sans rien avoir produit quand l'outil refusé lui était nécessaire (mesuré, voir l'adaptateur). `--permission-prompts none` reste passé **quel que soit le mode** : c'est lui qui rend une question impossible, puisque `auto` en force encore une pour une règle `ask` explicite et pour `AskUserQuestion`. Ce que `auto` coûte, documenté par Anthropic : un classifieur qui refuse rend la main à l'agent avec l'instruction de trouver une voie plus sûre, mais **3 refus consécutifs ou 20 au total terminent le processus sous `-p`** — un run qui finit sans `result`, ce que `nunki` sait déjà lire. `--bare`, futur défaut, **saute `CLAUDE.md`** et ignore le jeton : l'adaptateur passe alors les règles par `--append-system-prompt-file` et n'utilise que la clé d'API. Un `.claude/settings.json` commité dans le dépôt cible est exécuté sans dialogue de confiance : l'isolation du conteneur est ce qui le rend acceptable |
+| Claude Code | `claude -p` | `--output-format json` / `stream-json` | `--resume <id>`, `--session-id` pour imposer l'identifiant | jeton de longue durée (`claude setup-token`, **un navigateur et un humain une fois par an**) ou clé d'API (facturation API) | le mode de permission par défaut refuse mais laisse l'agent réessayer : `--permission-mode` et `--permission-prompts none` sont nécessaires. **Le mode est déclaré par le projet (`permission_mode:` dans `nunki.yaml`), `auto` par défaut** : `auto` laisse un classifieur décider et pousse l'agent à continuer plutôt qu'à s'arrêter pour une question ; `dontAsk` n'autorise que le pré-approuvé et refuse le reste, ce qui est plus strict mais fait finir un run sans rien avoir produit quand l'outil refusé lui était nécessaire (mesuré, voir l'adaptateur). `--permission-prompts none` reste passé **quel que soit le mode** : c'est lui qui rend une question impossible, puisque `auto` en force encore une pour une règle `ask` explicite et pour `AskUserQuestion`. Ce que `auto` coûte, documenté par Anthropic : un classifieur qui refuse rend la main à l'agent avec l'instruction de trouver une voie plus sûre, mais **3 refus consécutifs ou 20 au total terminent le processus sous `-p`** — un run qui finit sans `result`, ce que `nunki` sait déjà lire. `--bare`, futur défaut, **saute `CLAUDE.md`** et ignore le jeton : l'adaptateur passe alors les règles par `--append-system-prompt-file` et n'utilise que la clé d'API. Le harnais ne démarre jamais dans l'arbre : il démarre dans `/nunki/start`, un répertoire de `nunki` monté en lecture seule, hors de l'arbre et sous des répertoires qui sont à root, qui ne contient que ce que l'adaptateur déclare (`start()`) — pour Claude Code, un lien `AGENTS.md` vers celui de l'arbre. Rien de ce que l'arbre porte — réglages partagés ou locaux, hooks, serveurs MCP, `CLAUDE.md`, `.env` — n'est lu comme configuration du harnais, quel que soit le rôle : l'arbre est le travail du codeur, et la branche le porte aux runs des deux autres. `--strict-mcp-config` est passé en confort, jamais comme garde ; `--setting-sources user` ne l'est pas, parce qu'il écarte aussi `AGENTS.md` (mesuré sur 2.1.331). |
 | Codex | `codex exec` | `--json` (JSON Lines), `--output-last-message`, `--output-schema` | `codex exec resume <id>` | `CODEX_API_KEY` ou `~/.codex/auth.json` | hooks depuis 0.117 (`PreToolUse` bloque ou réécrit) |
 | OpenCode | `opencode run` | `--format json` | `--session <id>`, `--continue` | à vérifier avant d'écrire l'adaptateur | plugins `tool.execute.before` qui bloquent ; `--auto` approuve ce qui n'est pas refusé |
 
@@ -1721,10 +1767,10 @@ engage pour l'adaptateur, et qu'il doit tenir explicitement :
   défaut change, il passe le drapeau inverse. Les tests d'intégration de
   l'adaptateur vérifient ce comportement contre la version installée de la
   CLI, pour que le changement ne passe pas en silence ;
-- les règles du projet sont lues comme prévu en 4.1 : `AGENTS.md` seul, ou
-  par l'import d'un `CLAUDE.md` qui le précède ; le contrat de `nunki`
-  arrive, lui, par `--append-system-prompt-file`, qui porte le prompt de
-  rôle ;
+- les règles du projet sont lues comme prévu en 4.1 : `AGENTS.md`, par le
+  lien du répertoire où le harnais démarre, et aucun `CLAUDE.md` de
+  l'arbre ; le contrat de `nunki` arrive, lui, par
+  `--append-system-prompt-file`, qui porte le prompt de rôle ;
 - la consommation des agents est prise sur la **fenêtre de l'abonnement**,
   partagée avec la session HQ ; le plafond par mission de la section 7 se
   compte en tokens et en runs, pas en argent, et un quota atteint est une
@@ -1832,7 +1878,11 @@ dernier lot. La première rouge arrête tout.
    index reconstruit à chaque appel et sans information `stat`. Ni l'index
    du slot, ni son `info/exclude`, ni sa configuration, ni aucun
    `.gitattributes` n'entrent dans la réponse ; un projet qui compte sur une
-   conversion à l'extraction (`text`, `eol`, `ident`) s'y lit « pas propre » ;
+   conversion à l'extraction (`text`, `eol`, `ident`) s'y lit « pas propre ».
+   Elle ne voit pas les fichiers ignorés, ni ceux qui s'ignorent eux-mêmes :
+   ils n'atteignent aucun autre rôle ni aucune autre mission, l'arbre étant
+   passé à son commit à chaque changement de rôle, et les portes rejouent
+   sur une copie propre de `HEAD` ;
 2. branche non protégée et en avance sur sa base — le `HEAD` du slot est la
    branche de la mission (un `HEAD` détaché ou sur une autre branche est
    refusé), et la base, pour cette porte comme pour les portes 4, 7 et 8, est
