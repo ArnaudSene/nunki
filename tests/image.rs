@@ -347,3 +347,154 @@ fn a_launch_refuses_an_image_the_branch_has_moved_away_from() {
     }
     assert!(err.to_string().contains("nunki slot rebuild"), "{err}");
 }
+
+/// Runs `script` with `sh -c` in `image`, as the user the image ends on and
+/// with no network at all.
+fn offline_in(engine: &str, image: &str, script: &str) -> std::process::Output {
+    std::process::Command::new(engine)
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            image,
+            "sh",
+            "-c",
+            script,
+        ])
+        .output()
+        .expect("the engine runs")
+}
+
+/// pnpm's bundled tar in a Next.js image nunki builds is the pinned tar 8,
+/// and what uses pnpm still works (SPEC 4.2): the image is built the way
+/// `nunki slot rebuild` builds it, for the default pnpm (12.16.1) on Node
+/// 22, then, as the agent's uid and with `--network none`:
+///
+/// - the tar under pnpm's `dist/node_modules` is [`nunki::init::PNPM_TAR`],
+///   and it is the one node-gyp resolves;
+/// - `pnpm --version` answers, and an install of a project with no
+///   dependency succeeds offline;
+/// - node-gyp, through that tar, extracts a headers tarball this test
+///   builds from the image's own headers.
+///
+/// It needs a container engine and the network at build time (the base
+/// image, pnpm, Playwright, the pinned tar, the harness):
+///
+/// ```text
+/// cargo test --test image -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "builds the Next.js image and runs containers; run by hand"]
+fn live_pnpm_s_bundled_tar_is_the_pinned_one_and_pnpm_and_node_gyp_still_work() {
+    let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".to_string());
+    let has_engine = std::process::Command::new(&engine_bin)
+        .arg("version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_engine {
+        eprintln!("no container engine ({engine_bin}): skipped");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("pnpmtar");
+    let home = dir.path().join("nunki");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "-q", "-b", "dev"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "Test"],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    nunki::init::init(&root, &home, &["next".to_string()]).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name": "pnpm-tar", "private": true, "packageManager": "pnpm@12.16.1"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(".nvmrc"), "22\n").unwrap();
+
+    let project = nunki::project::Project::open_at(root.clone(), home.clone()).unwrap();
+    image::build(&project, "next", &engine_bin, image::Harness::Install)
+        .expect("the Next.js image builds");
+    let built = image::base_tag(&project, "next");
+    let dist = "/opt/corepack/v1/pnpm/12.16.1/dist";
+    let (uid, _) = image::host_ids();
+
+    // The bundled tar, and the one node-gyp's `require('tar')` resolves.
+    let out = offline_in(
+        &engine_bin,
+        &built,
+        &format!(
+            "set -eu; id -u; \
+             node -p \"require('{dist}/node_modules/tar/package.json').version\"; \
+             node -p \"require.resolve('tar', {{paths: ['{dist}/node_modules/node-gyp/lib']}})\""
+        ),
+    );
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines[0], uid.to_string(), "not the agent's uid: {said}");
+    assert_eq!(lines[1], nunki::init::PNPM_TAR, "{said}");
+    assert!(
+        lines[2].starts_with(&format!("{dist}/node_modules/tar/")),
+        "node-gyp loads another tar: {said}"
+    );
+
+    // pnpm, as the agent, with no network.
+    let out = offline_in(
+        &engine_bin,
+        &built,
+        "set -eu; pnpm --version; \
+         cd \"$(mktemp -d)\"; \
+         printf '%s' '{\"name\":\"probe\",\"version\":\"1.0.0\",\"private\":true}' > package.json; \
+         pnpm install --offline; echo installed",
+    );
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(said.lines().next(), Some("12.16.1"), "{said}");
+    assert!(said.contains("installed"), "{said}");
+
+    // node-gyp's own use of tar: a headers tarball laid out as nodejs.org
+    // serves one, built from the headers the image carries, extracted by
+    // `node-gyp install --tarball` into a dev dir of its own.
+    let out = offline_in(
+        &engine_bin,
+        &built,
+        &format!(
+            "set -eu; v=\"$(node -p process.versions.node)\"; work=\"$(mktemp -d)\"; \
+             mkdir -p \"$work/src/node-v$v/include\"; \
+             cp -R /usr/local/include/node \"$work/src/node-v$v/include/node\"; \
+             test -f \"$work/src/node-v$v/include/node/common.gypi\" \
+               || printf '{{}}\\n' > \"$work/src/node-v$v/include/node/common.gypi\"; \
+             tar -czf \"$work/headers.tgz\" -C \"$work/src\" \"node-v$v\"; \
+             node {dist}/node_modules/node-gyp/bin/node-gyp.js install \
+               --tarball=\"$work/headers.tgz\" --devdir=\"$work/gyp\"; \
+             test -f \"$work/gyp/$v/include/node/node.h\"; \
+             test -f \"$work/gyp/$v/include/node/common.gypi\"; \
+             echo extracted"
+        ),
+    );
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success() && said.contains("extracted"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

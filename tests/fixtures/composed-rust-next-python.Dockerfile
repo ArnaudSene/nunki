@@ -234,6 +234,41 @@ RUN corepack enable pnpm \
  && chmod -R a+rX /opt/corepack \
  && pnpm --version
 
+# pnpm's bundled node-tar, replaced with one that carries its fixes: see
+# `pnpm_tar_step` in nunki's `src/init.rs` for the rule. The pinned tar moves
+# forward with pnpm, and the step can go once the default `PNPM` above
+# bundles tar 8.0.2 or later.
+RUN set -eu; \
+    pin='8.0.2'; sum='d6478bfdd0555f0ce58938a756320b795fea6762b734d545a60e093358774443942456a648b666cd56c22574ba985f75fff37049a09b43482a98dc3313e13108'; gyps=' 11.5.0 12.3.0 '; \
+    dist="${COREPACK_HOME}/v1/pnpm/${PNPM}/dist"; \
+    bundled="$dist/node_modules/tar"; \
+    have=''; \
+    version_of() { sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n 1; }; \
+    plain() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }; \
+    at_least() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }; \
+    warn() { echo "nunki: WARNING: pnpm ${PNPM} keeps its bundled tar ${have:-of unknown version}, at $bundled: $1. It stays open to the advisories tar 8.0.2 fixes, GHSA-gvrf-jx37-rjv5, GHSA-mhqm-9wj8-w7r4, GHSA-7c32-79xj-j3jp, CVE-2026-140230 and CVE-2026-140231 among them. A pnpm that bundles tar 8.0.2 or later clears them; none had been released on 2026-12-04." >&2; }; \
+    if [ ! -d "$dist" ]; then echo "nunki: pnpm ${PNPM} is not where corepack installs it, $dist: corepack's layout changed, and the step that replaces pnpm's bundled tar would check nothing" >&2; exit 1; fi; \
+    if [ ! -e "$bundled" ]; then echo "nunki: pnpm ${PNPM} bundles no tar in $dist/node_modules: nothing to replace"; exit 0; fi; \
+    found="$(version_of "$bundled")"; \
+    if ! plain "$found"; then warn "its version cannot be read"; exit 0; fi; \
+    have="$found"; \
+    if at_least "$have" "$pin"; then echo "nunki: pnpm ${PNPM} bundles tar $have, at or above $pin: left alone"; exit 0; fi; \
+    node_major="$(node --version | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')"; \
+    if [ "${node_major:-0}" -lt 22 ]; then warn "tar $pin needs Node 22 or later, and this image has $(node --version)"; exit 0; fi; \
+    gyp="$(version_of "$dist/node_modules/node-gyp")"; \
+    case "$gyps" in *" ${gyp:-none} "*) ;; *) warn "it serves node-gyp ${gyp:-(none found)}, which nobody measured with tar $pin"; exit 0 ;; esac; \
+    work="$(mktemp -d)"; \
+    curl -fsSL -o "$work/tar.tgz" "https://registry.npmjs.org/tar/-/tar-$pin.tgz"; \
+    echo "$sum  $work/tar.tgz" | sha512sum -c -; \
+    mkdir "$work/tar"; \
+    tar -xzf "$work/tar.tgz" -C "$work/tar" --strip-components=1 --no-same-owner; \
+    if ! node -e 'require(process.argv[1])' "$work/tar"; then rm -rf "$work"; warn "tar $pin does not load under $(node --version)"; exit 0; fi; \
+    rm -rf "$bundled"; \
+    mv "$work/tar" "$bundled"; \
+    chmod -R a+rX "$bundled"; \
+    rm -rf "$work"; \
+    echo "nunki: pnpm ${PNPM}'s bundled tar $have replaced with $(version_of "$bundled")"
+
 # Chromium for the integrator's battery, installed here and nowhere else.
 #
 # Playwright downloads its browsers from its own CDN, which no role's
