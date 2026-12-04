@@ -1,6 +1,8 @@
 //! Starting a run (SPEC 4.3): what `nunki mission start` decides before any
 //! container exists.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use nunki::harness::Role;
@@ -924,6 +926,7 @@ fn live_a_mission_starts_and_its_run_is_read_back() {
     let compose_project = nunki::compose::project_name(&project.session(), "one").unwrap();
     let profile = run::profile_path(&project, "one");
     let _ = engine.down(&profile, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&profile], &compose_project);
 
     // On the base that moved, the image no longer serves, and no agent starts:
     // nothing is recorded, so the mission can be started again once rebuilt.
@@ -1038,7 +1041,7 @@ fn live_a_mission_starts_and_its_run_is_read_back() {
     let again = run::start(&project, "alpha", &slot, engine.clone(), &engine_bin);
     assert!(matches!(again, Err(run::RunError::AlreadyStarted(_))));
 
-    engine.down(&profile, &compose_project, true).unwrap();
+    down.now().unwrap();
     let _ = nunki::slot::rm(&project, "one", true);
 }
 
@@ -1125,6 +1128,7 @@ fn live_liveness_tells_this_run_from_a_stranger_and_from_a_lost_container() {
     let engine: std::sync::Arc<dyn nunki::engine::Engine> =
         std::sync::Arc::new(nunki::engine::docker::Docker::real());
     let _ = engine.down(&profile, project, true);
+    let down = common::taken_down(engine.clone(), &[&profile], project);
     engine.up(&profile, project).unwrap();
 
     let session = "11111111-2222-4333-8444-555555555555";
@@ -1176,7 +1180,7 @@ fn live_liveness_tells_this_run_from_a_stranger_and_from_a_lost_container() {
     // The container goes away under the run. That is not the process ending
     // — SPEC 4.2 makes it an interruption the agent does not pay for — and
     // the answer must say so in its own words, naming the container.
-    engine.down(&profile, project, true).unwrap();
+    down.now().unwrap();
     match spawner.alive(&spawned).unwrap() {
         Presence::Vanished(why) => {
             println!("vanished, and it says why: {why}");

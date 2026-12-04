@@ -5,6 +5,8 @@
 //! claimed is that a proof replayed by `nunki` cannot see what an agent left
 //! uncommitted, and only a real container with a real git can show that.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -463,6 +465,7 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     let engine: Arc<dyn nunki::engine::Engine> = Arc::new(nunki::engine::docker::Docker::real());
     let compose_project = nunki::compose::project_name(&project.session(), &slot.name).unwrap();
     let _ = engine.down(&file, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&file], &compose_project);
     engine.up(&file, &compose_project).unwrap();
 
     let say = |argv: &[&str], on: On| {
@@ -520,5 +523,5 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     let failed = say(&["sh", "-c", "exit 3"], On::Proof);
     assert_eq!(failed.status, 3);
 
-    engine.down(&file, &compose_project, true).unwrap();
+    down.now().unwrap();
 }

@@ -1,6 +1,8 @@
 //! The container-engine boundary (SPEC 4.2): what `nunki` asks an engine, and
 //! what it must never ask it.
 
+mod common;
+
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -423,6 +425,7 @@ fn live_a_profile_switch_keeps_the_projects_services() {
     );
 
     let _ = docker.down(&mission, &project, true);
+    let down = common::taken_down(&docker, &[&mission, &system], &project);
 
     // The coder's profile, with the project's own service beside it.
     docker.up(&mission, &project).unwrap();
@@ -478,7 +481,7 @@ fn live_a_profile_switch_keeps_the_projects_services() {
     println!("db kept container {}", &db_after[..12]);
     println!("agent {} → {}", &agent_before[..12], &agent_after[..12]);
 
-    docker.down(&system, &project, true).unwrap();
+    down.now().unwrap();
     assert_eq!(docker.liveness(&db_after).unwrap(), Liveness::Gone);
 }
 
@@ -605,6 +608,7 @@ fn live_a_run_lives_in_the_container_and_is_signalled_from_inside_it() {
 
     let docker: Arc<dyn Engine> = Arc::new(Docker::real());
     let _ = docker.down(&profile, &project, true);
+    let down = common::taken_down(docker.clone(), &[&profile], &project);
     docker.up(&profile, &project).unwrap();
 
     let spawner = ContainerSpawner::new(docker.clone(), profile.clone(), &project, "agent");
@@ -685,7 +689,7 @@ fn live_a_run_lives_in_the_container_and_is_signalled_from_inside_it() {
         "SIGINT from inside the container should end the run"
     );
 
-    docker.down(&profile, &project, true).unwrap();
+    down.now().unwrap();
 }
 
 #[test]
@@ -787,6 +791,7 @@ fn live_a_frozen_container_is_not_a_running_one() {
 
     let file = write_profile(dir.path(), slot, nunki::harness::Role::Coder, "mission.yml");
     let _ = docker.down(&file, &project, true);
+    let down = common::taken_down(&docker, &[&file], &project);
     docker.up(&file, &project).unwrap();
 
     let agent = docker
@@ -848,7 +853,7 @@ fn live_a_frozen_container_is_not_a_running_one() {
         .expect("the project's service has a container");
     assert_eq!(docker.liveness(&db).unwrap(), Liveness::Running);
 
-    docker.down(&file, &project, true).unwrap();
+    down.now().unwrap();
 }
 
 /// The spawner asks liveness before it probes, and a frozen container ends
@@ -1798,4 +1803,44 @@ fn a_projects_volumes_are_listed_by_their_compose_labels() {
     // An engine that does not answer is an error, not an empty slot.
     let (docker, _) = recorded(vec![saying(1, "", "Cannot connect to the Docker daemon")]);
     assert!(docker.project_volumes("nunki-abcd1234-one").is_err());
+}
+
+/// The guard every live test that lifts a Compose project holds
+/// (`common::TakeDown`): the project is taken down, volumes included, when
+/// the test panics between the lift and its last line — not only when it
+/// reaches it. Taken down once at the test's own point, it is not taken
+/// down again when dropped.
+#[test]
+fn a_project_a_live_test_lifts_is_taken_down_when_the_test_panics() {
+    use nunki::engine::fake::{Call, FakeEngine};
+    let engine = std::sync::Arc::new(FakeEngine::default());
+    let dir = tempfile::tempdir().unwrap();
+    let file = &dir.path().join("profile.yml");
+    std::fs::write(file, "services: {}\n").unwrap();
+    // A profile never written was never lifted, and is not taken down.
+    let never = &dir.path().join("never.yml");
+
+    let red = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _down = common::taken_down(engine.clone(), &[file, never], "nunki-red");
+        engine.up(file, "nunki-red").unwrap();
+        panic!("an assertion fails half-way through a live test");
+    }));
+    assert!(red.is_err());
+    assert_eq!(
+        engine.calls(),
+        [
+            Call::Up("nunki-red".to_string()),
+            Call::Down("nunki-red".to_string(), true)
+        ]
+    );
+
+    let down = common::taken_down(engine.clone(), &[file], "nunki-green");
+    engine.up(file, "nunki-green").unwrap();
+    down.now().unwrap();
+    let downs = engine
+        .calls()
+        .into_iter()
+        .filter(|c| *c == Call::Down("nunki-green".to_string(), true))
+        .count();
+    assert_eq!(downs, 1);
 }

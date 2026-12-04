@@ -8,6 +8,8 @@
 //! cargo test --test firewall -- --ignored --nocapture
 //! ```
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -149,6 +151,7 @@ fn live_the_firewall_holds() {
 
     let project = project_name("11111111-2222-4333-8444-555555555555", SLOT).unwrap();
     down(&file, &project);
+    let taken = taken_down(&file, &project);
     let up = compose(&file, &project, &["up", "-d", "--wait"]);
     assert!(
         up.status.success(),
@@ -193,7 +196,7 @@ fn live_the_firewall_holds() {
 
     let id = compose(&file, &project, &["exec", "-T", "agent", "id"]);
     let id = String::from_utf8_lossy(&id.stdout).trim().to_string();
-    down(&file, &project);
+    drop(taken);
 
     assert!(
         id.starts_with("uid=501"),
@@ -249,6 +252,22 @@ fn compose_command() -> (String, Vec<String>) {
 
 fn down(file: &Path, project: &str) {
     compose(file, project, &["down", "-v", "--timeout", "1"]);
+}
+
+/// The project taken down when this is dropped, whether the test passes or
+/// panics between the lift and its last line (`common::TakeDown`).
+fn taken_down<'a>(
+    file: &'a Path,
+    project: &'a str,
+) -> common::TakeDown<impl FnMut() -> Result<(), String> + 'a> {
+    common::TakeDown::new(project, move || {
+        let out = compose(file, project, &["down", "-v", "--timeout", "1"]);
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    })
 }
 
 /// The system profile is the one where the sidecar must both fence the agent
@@ -322,6 +341,7 @@ fn live_a_declared_service_is_reachable_and_nothing_else_is() {
     .unwrap();
     let project = project_name("11111111-2222-4333-8444-555555555555", "fwlivesys").unwrap();
     down(&file, &project);
+    let taken = taken_down(&file, &project);
     let up = compose(&file, &project, &["up", "-d", "--wait"]);
     assert!(
         up.status.success(),
@@ -372,7 +392,7 @@ fn live_a_declared_service_is_reachable_and_nothing_else_is() {
             ));
         }
     }
-    down(&file, &project);
+    drop(taken);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -576,6 +596,7 @@ fn live_the_security_agent_cannot_write_pr_md_and_the_coder_can() {
 
         let project = project_name("11111111-2222-4333-8444-555555555555", SLOT).unwrap();
         down(&file, &project);
+        let taken = taken_down(&file, &project);
         let up = compose(&file, &project, &["up", "-d", "--wait"]);
         assert!(
             up.status.success(),
@@ -588,7 +609,7 @@ fn live_the_security_agent_cannot_write_pr_md_and_the_coder_can() {
             &project,
             &["exec", "-T", "agent", "sh", "-c", &attempts_script()],
         );
-        down(&file, &project);
+        drop(taken);
         let said = String::from_utf8_lossy(&said.stdout).to_string();
         println!("{role:?}:\n{said}");
 

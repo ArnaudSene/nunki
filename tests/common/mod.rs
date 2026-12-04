@@ -149,3 +149,83 @@ pub fn write_token(at: &std::path::Path, text: &str) {
 pub fn with_userinfo(scheme: &str, userinfo: &str, rest: &str) -> String {
     format!("{scheme}://{userinfo}@{rest}")
 }
+
+/// A Compose project a live test lifted, taken down when this is dropped:
+/// at the end of the test, and also while it unwinds from a panic — an
+/// assertion that fails between the lift and the test's last line used to
+/// leave the project up, containers, volumes and network, for a human to
+/// take down by hand.
+///
+/// Made before the lift, so that a lift that fails half-way is taken down
+/// too. [`TakeDown::now`] takes it down at a point of the test's choosing
+/// and hands back what that said, for a passing test to check.
+#[allow(dead_code)]
+pub struct TakeDown<F: FnMut() -> Result<(), String>> {
+    project: String,
+    down: Option<F>,
+}
+
+#[allow(dead_code)]
+impl<F: FnMut() -> Result<(), String>> TakeDown<F> {
+    pub fn new(project: &str, down: F) -> Self {
+        Self {
+            project: project.to_string(),
+            down: Some(down),
+        }
+    }
+
+    /// Take the project down now, and say how it went.
+    pub fn now(mut self) -> Result<(), String> {
+        match self.down.take() {
+            Some(mut down) => down(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<F: FnMut() -> Result<(), String>> Drop for TakeDown<F> {
+    fn drop(&mut self) {
+        if let Some(mut down) = self.down.take()
+            && let Err(e) = down()
+        {
+            eprintln!(
+                "the Compose project {} could not be taken down: {e}; `docker compose -p {} \
+                 down -v` does it by hand",
+                self.project, self.project
+            );
+        }
+    }
+}
+
+/// [`TakeDown`] through nunki's own [`nunki::engine::Engine`], volumes
+/// included, through each of `files` that exists by then. Every profile the
+/// test lifts on the project is named: nunki's `down` never removes orphans,
+/// so it removes only the services of the file it is given. A file not yet
+/// written was never lifted. `engine` is whatever holds one: a clone of the
+/// test's `Arc`, or a reference to a concrete engine.
+#[allow(dead_code)]
+pub fn taken_down<H, P: AsRef<Path>>(
+    engine: H,
+    files: &[P],
+    project: &str,
+) -> TakeDown<impl FnMut() -> Result<(), String> + use<H, P>>
+where
+    H: std::ops::Deref,
+    H::Target: nunki::engine::Engine,
+{
+    let files: Vec<PathBuf> = files.iter().map(|f| f.as_ref().to_path_buf()).collect();
+    let owned = project.to_string();
+    TakeDown::new(project, move || {
+        let mut said = Vec::new();
+        for file in files.iter().filter(|f| f.is_file()) {
+            if let Err(e) = nunki::engine::Engine::down(&*engine, file, &owned, true) {
+                said.push(format!("{}: {e}", file.display()));
+            }
+        }
+        if said.is_empty() {
+            Ok(())
+        } else {
+            Err(said.join("; "))
+        }
+    })
+}
