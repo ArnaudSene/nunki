@@ -2398,18 +2398,29 @@ fn a_slot_nunki_cannot_place_is_never_sent_to_the_current_engine() {
     assert!(!records.join("nunki-s-new").exists());
 }
 
-/// The incident of 2026-12-03, on a real engine: a slot lifted under a named
-/// context (`orbstack`) is still found alive once `DOCKER_HOST` and
-/// `DOCKER_CONTEXT` both point somewhere that does not exist, because every
-/// call goes by the context name recorded at the lift, `DOCKER_HOST`
-/// removed from its environment. And when that recorded
-/// endpoint itself does not answer, the answer is "I do not know", naming
-/// it — never "gone".
+/// The incident of 2026-12-03, on a real engine: a slot is still found alive
+/// once `DOCKER_HOST` and `DOCKER_CONTEXT` both point somewhere that does not
+/// exist, because every call goes to the engine recorded at the lift. And
+/// when that recorded engine itself does not answer, the answer is "I do not
+/// know", naming it — never "gone".
+///
+/// It proves the pin the engine gives it, and each engine proves one:
+/// - under a named context (the HQ's OrbStack, `orbstack`), the pin is
+///   `context:<name>@<host>`: calls go by the context's name, `DOCKER_HOST`
+///   removed from their environment;
+/// - under the `default` context on a socket (CI's runner, or
+///   `DOCKER_CONTEXT=default` anywhere), the pin is `host:<address>`: calls
+///   go to that address by `--host`, and Compose's by `DOCKER_HOST` with
+///   `DOCKER_CONTEXT=default`.
+///
+/// An engine that gives no pin — a `tcp://` `DOCKER_HOST` — fails the test,
+/// saying why: it would prove nothing.
 ///
 /// It changes this process's environment, as a human switching context
-/// changes the shell's: run it alone, by name.
+/// changes the shell's: run it on one test thread — alone, by name, or in
+/// its suite under `--test-threads=1`, as CI's `containers` job does.
 #[test]
-#[ignore = "lifts real containers and changes the process environment; run by hand, alone"]
+#[ignore = "lifts real containers and changes the process environment; run on one test thread"]
 fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves() {
     use nunki::harness::spawn::{Presence, Spawned, Spawner};
     let slot = "routedlive";
@@ -2433,13 +2444,30 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
     let docker: std::sync::Arc<dyn Engine> = std::sync::Arc::new(Docker::real());
     let endpoint = match docker.endpoint().unwrap() {
         nunki::engine::Endpoint::At(endpoint) => endpoint,
-        other => panic!("{other:?}: play this test with a named context current (`orbstack`)"),
+        nunki::engine::Endpoint::Unpinned(why) => panic!(
+            "this engine gives no pin, so this test would prove nothing: {why}. Play it \
+             under a named context, or under `default` on a socket"
+        ),
+        nunki::engine::Endpoint::Nowhere => panic!("the Docker adapter named no endpoint"),
     };
-    println!("lifted on {endpoint}");
-    assert!(
-        endpoint.starts_with("context:"),
-        "{endpoint}: pinned by a context name, which is what this test proves"
-    );
+    // The pin this engine gives, and the record of an engine of the same
+    // kind that does not answer, with what its `Unknown` must name.
+    let (pin, silent, named) = if endpoint.starts_with("context:") {
+        (
+            "the context pin (by name)",
+            "context:nunki-no-such-context@unix:///nowhere/recorded.sock",
+            "nunki-no-such-context",
+        )
+    } else if endpoint.starts_with("host:") {
+        (
+            "the host pin (by address)",
+            "host:unix:///nowhere/recorded.sock",
+            "unix:///nowhere/recorded.sock",
+        )
+    } else {
+        panic!("{endpoint}: neither a context pin nor a host pin")
+    };
+    println!("lifted on {endpoint}: this run proves {pin}");
     let lifted_on = docker.at(&endpoint).unwrap();
     let _ = lifted_on.down(&file, &project, true);
     let down = common::taken_down(lifted_on.clone(), &[&file], &project);
@@ -2476,8 +2504,9 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
         .map(|k| (*k, std::env::var(k).ok()))
         .collect();
     let set = |key: &str, value: Option<&str>| {
-        // SAFETY: this test is run alone, by name (its `ignore` says so);
-        // no other thread of this process reads the environment meanwhile.
+        // SAFETY: this test runs on one test thread (alone, or under
+        // `--test-threads=1`, as its `ignore` and CI run it); no other thread
+        // of this process reads the environment meanwhile.
         unsafe {
             match value {
                 Some(v) => std::env::set_var(key, v),
@@ -2490,15 +2519,16 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
     // Unrouted, the docker CLI goes where it is told and cannot answer.
     assert!(
         docker.liveness(&project, &agent).is_err(),
-        "the environment did not move the docker CLI, and this test proves nothing"
+        "{pin}: the environment did not move the docker CLI, and this test proves nothing"
     );
-    // Routed, every call goes by the pinned context's name, `DOCKER_HOST`
-    // removed: the container is reached.
+    // Routed, every call goes to the pinned engine — by the context's name,
+    // `DOCKER_HOST` removed, or by its address: the container is reached.
     assert_eq!(
         engine.liveness(&project, &agent).unwrap(),
-        Liveness::Running
+        Liveness::Running,
+        "{pin}"
     );
-    assert_eq!(spawner.alive(&run).unwrap(), Presence::Running);
+    assert_eq!(spawner.alive(&run).unwrap(), Presence::Running, "{pin}");
     let said = engine
         .exec(
             &file,
@@ -2507,21 +2537,18 @@ fn live_a_slot_is_found_on_the_engine_it_was_lifted_on_after_the_context_moves()
             &["true".into()],
         )
         .unwrap();
-    assert!(said.ok(), "{said:?}");
+    assert!(said.ok(), "{pin}: {said:?}");
     for (key, value) in &before {
         set(key, value.as_deref());
     }
 
-    // The recorded engine itself stops answering — a context that no
-    // longer exists: unknown, and named.
-    let gone = "context:nunki-no-such-context@unix:///nowhere/recorded.sock";
-    std::fs::write(records.join(&project), format!("{gone}\n")).unwrap();
-    assert!(engine.liveness(&project, &agent).is_err());
+    // The recorded engine itself stops answering — a context that no longer
+    // exists, or an address nothing listens on: unknown, and named.
+    std::fs::write(records.join(&project), format!("{silent}\n")).unwrap();
+    assert!(engine.liveness(&project, &agent).is_err(), "{pin}");
     match spawner.alive(&run).unwrap() {
-        Presence::Unknown(why) => {
-            assert!(why.contains("nunki-no-such-context"), "{why}")
-        }
-        other => panic!("{other:?}: an engine that does not answer read as an answer"),
+        Presence::Unknown(why) => assert!(why.contains(named), "{pin}: {why}"),
+        other => panic!("{pin}: {other:?}: an engine that does not answer read as an answer"),
     }
     std::fs::write(records.join(&project), format!("{endpoint}\n")).unwrap();
     down.now().unwrap();
