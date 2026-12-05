@@ -2139,6 +2139,41 @@ fn live_the_shipped_mutation_script_answers_for_the_changed_lines() {
         !survivors.is_empty(),
         "`double` is only checked for being positive: {stdout}"
     );
+
+    // Then a commit that touches only `tests/`, which no campaign mutates,
+    // and the partial campaign since, at its chain's fraction of 1/3, as
+    // `followup-fixes`' was: it reaches no mutant, and that is a campaign
+    // without survivors — not one that measured nothing.
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("tests/engine.rs"),
+        "#[test]\nfn doubles() {\n    assert_eq!(tiny::double(2), 4);\n}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "tests/engine.rs"]);
+    git(&root, &["commit", "-q", "-m", "a test only"]);
+    let out = bare(std::process::Command::new(&script))
+        .arg("campaign-2")
+        .arg("tests/engine.rs")
+        .env(nunki::mutants::BASE_ENV, &base)
+        .env(nunki::mutants::SAMPLE_ENV, "3")
+        .env(nunki::mutants::BUDGET_ENV, "2700")
+        .current_dir(&root)
+        .output()
+        .expect("the script runs; cargo-mutants must be installed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(nunki::mutants::completed(&stdout), "{stdout}\n{stderr}");
+    assert_eq!(nunki::mutants::unmeasured(&stdout), None, "{stdout}");
+    assert_eq!(nunki::mutants::tried(&stdout), Some(0), "{stdout}");
+    assert_eq!(
+        nunki::mutants::sampled(&stdout)
+            .unwrap()
+            .map(|s| (s.sampled, s.listed)),
+        Some((3, 0)),
+        "{stdout}"
+    );
 }
 
 // ---------------------------------------------------------------------------

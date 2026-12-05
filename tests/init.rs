@@ -2342,36 +2342,60 @@ fn a_campaign_whose_branch_touched_only_tests_says_it_finished() {
         let (_d, root, nunki) = fresh();
         init(&root, &nunki, &[stack.to_string()]).unwrap();
         let script = home(&root).join("stacks").join(stack).join("mutation.sh");
-
-        let mut command = sh();
-        command.arg(&script).arg("abc1234");
+        // The files are there, as in a clean copy of HEAD: a script that
+        // drops a file it cannot find must not be what keeps them out.
+        let cwd = root.parent().unwrap();
         for path in touched {
-            command.arg(path);
+            let file = cwd.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "\n").unwrap();
         }
-        let out = command
-            .current_dir(root.parent().unwrap())
-            .output()
-            .expect("sh runs the campaign");
 
-        assert!(
-            out.status.success(),
-            "{stack}: a campaign told about tests alone must not reach its tool — it said:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            nunki::mutants::completed(&said),
-            "{stack}: a branch that touched only tests left gate 7 asking for ever — \
-             it said:\n{said}"
-        );
-        // Nothing was mutable, so nothing was tried, and it says so with a
-        // number: a `standard` gate 7 passes a campaign that tried nothing.
-        assert_eq!(nunki::mutants::tried(&said), Some(0), "{stack}: {said}");
-        assert_eq!(
-            said.lines().filter(|l| l.contains("\"file\"")).count(),
-            0,
-            "{stack}: {said}"
-        );
+        // A full campaign, and a partial one as a chain hands it: a base,
+        // a budget, a pace and the chain's fraction — which these stacks
+        // do not sample by, and which must not change the answer.
+        let base = "0".repeat(40);
+        let partial = [
+            (nunki::mutants::BASE_ENV, base.as_str()),
+            (nunki::mutants::BUDGET_ENV, "2700"),
+            (nunki::mutants::PACE_ENV, "20"),
+            (nunki::mutants::SAMPLE_ENV, "3"),
+        ];
+        for env in [&[][..], &partial[..]] {
+            let mut command = sh();
+            command.arg(&script).arg("abc1234");
+            for path in touched {
+                command.arg(path);
+            }
+            let out = command
+                .envs(env.iter().copied())
+                .current_dir(cwd)
+                .output()
+                .expect("sh runs the campaign");
+
+            assert!(
+                out.status.success(),
+                "{stack} {env:?}: a campaign told about tests alone must not reach its tool — \
+                 it said:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                nunki::mutants::completed(&said),
+                "{stack} {env:?}: a branch that touched only tests left gate 7 asking for \
+                 ever — it said:\n{said}"
+            );
+            // Nothing was mutable, so nothing was tried, and it says so with
+            // a number: a `standard` gate 7 passes a campaign that tried
+            // nothing.
+            assert_eq!(nunki::mutants::tried(&said), Some(0), "{stack}: {said}");
+            assert_eq!(nunki::mutants::unmeasured(&said), None, "{stack}: {said}");
+            assert_eq!(
+                said.lines().filter(|l| l.contains("\"file\"")).count(),
+                0,
+                "{stack}: {said}"
+            );
+        }
     }
 }
 
@@ -7058,6 +7082,188 @@ fn a_campaign_handed_names_and_no_rust_file_runs_the_named_mutants_alone() {
                 .lines()
                 .all(|c| !c.contains("--in-diff") && !c.contains("--file")),
             "{paths:?}: {calls}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A scope that reaches no mutant, under a sample or a budget (SPEC 4.4).
+// ---------------------------------------------------------------------------
+
+/// What a campaign said it ran at, `(k, listed)`, from its `sampled` line.
+#[cfg(unix)]
+fn ran_at(said: &str) -> (Option<u64>, Option<u64>) {
+    let line = said
+        .lines()
+        .find(|l| l.contains("\"sampled\""))
+        .unwrap_or_else(|| panic!("the campaign says what it ran at: {said}"));
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    (line["sampled"].as_u64(), line["listed"].as_u64())
+}
+
+/// A partial campaign handed only a file under `tests/` — which no campaign
+/// mutates — reaches no mutant: its listing succeeds and is empty. Under the
+/// chain's fraction of 1/3, as `followup-fixes`' was, it is a campaign
+/// without survivors: the terminal line of the other "nothing to mutate"
+/// exits, status 0, its fraction said so that the chain keeps it, and the
+/// tool never run, so no filter — let alone an empty one — reaches `-F`.
+#[cfg(unix)]
+#[test]
+fn a_scope_that_reaches_no_mutant_under_a_sample_is_a_campaign_without_survivors() {
+    let listing = forty(0);
+    for sample in ["3", "2", "40"] {
+        let (said, why, status, calls) = named_campaign(
+            &listing,
+            &[],
+            &["tests/engine.rs"],
+            &[(nunki::mutants::SAMPLE_ENV, sample)],
+        );
+        assert_eq!(status, Some(0), "1/{sample}: {why}");
+        assert!(
+            nunki::mutants::completed(&said),
+            "1/{sample}: {said}\n{why}"
+        );
+        assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+        assert_eq!(nunki::mutants::tried(&said), Some(0), "{said}");
+        assert_eq!(
+            said.lines().last(),
+            Some(r#"{"campaign":"done","tried":0,"found":0,"missed":0,"by_file":true}"#),
+            "{said}"
+        );
+        assert_eq!(
+            ran_at(&said),
+            (Some(sample.parse().unwrap()), Some(0)),
+            "the chain's fraction is kept: {said}"
+        );
+        assert!(survivors_of(&said).is_empty(), "{said}");
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 1, "listed, and nothing run: {calls:?}");
+        assert!(
+            calls[0].contains("--list") && calls[0].contains("--in-diff"),
+            "{calls:?}"
+        );
+        assert!(calls.iter().all(|c| !c.contains("-F")), "{calls:?}");
+    }
+}
+
+/// The same scope under a budget — one that would hold a sample, one too
+/// small for a single mutant, and with the chain's fraction beside it — is
+/// the same campaign without survivors: there is nothing to size.
+#[cfg(unix)]
+#[test]
+fn a_scope_that_reaches_no_mutant_under_a_budget_is_a_campaign_without_survivors() {
+    let listing = forty(0);
+    let sizes: [&[(&str, &str)]; 4] = [
+        &[(nunki::mutants::BUDGET_ENV, "600")],
+        &[
+            (nunki::mutants::BUDGET_ENV, "60"),
+            (nunki::mutants::PACE_ENV, "600"),
+        ],
+        &[
+            (nunki::mutants::BUDGET_ENV, "60"),
+            (nunki::mutants::PACE_ENV, "600"),
+            (nunki::mutants::SAMPLE_ENV, "3"),
+        ],
+        &[
+            (nunki::mutants::BUDGET_ENV, "2700"),
+            (nunki::mutants::SAMPLE_ENV, "1"),
+        ],
+    ];
+    for env in sizes {
+        let (said, why, status, calls) = named_campaign(&listing, &[], &["tests/engine.rs"], env);
+        assert_eq!(status, Some(0), "{env:?}: {why}");
+        assert!(nunki::mutants::completed(&said), "{env:?}: {said}\n{why}");
+        assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+        assert_eq!(nunki::mutants::tried(&said), Some(0), "{said}");
+        let k = env
+            .iter()
+            .find(|(name, _)| *name == nunki::mutants::SAMPLE_ENV)
+            .map_or(1, |(_, k)| k.parse().unwrap());
+        assert_eq!(ran_at(&said), (Some(k), Some(0)), "{env:?}: {said}");
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 1, "listed, and nothing run: {calls:?}");
+        assert!(calls.iter().all(|c| !c.contains("-F")), "{calls:?}");
+    }
+}
+
+/// A scope that does hold mutants, whose sample comes out empty, still
+/// measured nothing, and says so: the tool never runs, and no empty filter
+/// reaches it.
+#[cfg(unix)]
+#[test]
+fn a_scope_with_mutants_whose_sample_comes_out_empty_still_measured_nothing() {
+    // Two mutants whose keys both hash off the fraction of 1/2.
+    let mut off = Vec::new();
+    let mut i = 0;
+    while off.len() < 2 {
+        let description = format!("replace k{i} -> u8 with 1");
+        if !key_hash("src/lib.rs", &description).is_multiple_of(2) {
+            off.push(listed("src/lib.rs", 10 + i, &description));
+        }
+        i += 1;
+    }
+    let reached: Vec<&str> = off.iter().map(|m| m["name"].as_str().unwrap()).collect();
+    let (said, why, status, calls) = named_campaign(
+        &off,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::SAMPLE_ENV, "2")],
+    );
+    assert_eq!(status, Some(1), "{why}");
+    assert!(!nunki::mutants::completed(&said), "{said}");
+    assert!(
+        why.contains("a sample of 1/2 of the 2 mutants this campaign reaches holds none of them"),
+        "{why}"
+    );
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls.iter().all(|c| !c.contains("-F")), "{calls:?}");
+}
+
+/// Mutants handed by name with a scope that reaches no mutant are run, as
+/// before: the scope's emptiness is no campaign without survivors when
+/// names are handed. Under the chain's fraction of 1/3, the names in its
+/// sample run under one filter of their names.
+#[cfg(unix)]
+#[test]
+fn mutants_handed_by_name_with_a_scope_that_reaches_none_are_run() {
+    // Three mutants whose keys are in a sample of 1/3, one of them missed.
+    let mut listing = Vec::new();
+    let mut i = 0;
+    while listing.len() < 3 {
+        let missed = if listing.is_empty() { ", missed" } else { "" };
+        let description = format!("replace n{i} -> u8 with 1{missed}");
+        if key_hash("src/lib.rs", &description).is_multiple_of(3) {
+            listing.push(listed("src/lib.rs", 10 + i, &description));
+        }
+        i += 1;
+    }
+    let names: Vec<&str> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    let json = serde_json::to_string(&names).unwrap();
+    for env in [
+        vec![(nunki::mutants::NAMES_ENV, json.as_str())],
+        vec![
+            (nunki::mutants::NAMES_ENV, json.as_str()),
+            (nunki::mutants::SAMPLE_ENV, "3"),
+        ],
+    ] {
+        let (said, why, status, calls) = named_campaign(&listing, &[], &["tests/engine.rs"], &env);
+        assert_eq!(status, Some(0), "{env:?}: {why}");
+        assert!(nunki::mutants::completed(&said), "{env:?}: {said}\n{why}");
+        assert_eq!(nunki::mutants::tried(&said), Some(3), "{env:?}: {said}");
+        assert_eq!(
+            survivors_of(&said),
+            [names[0].to_string()].into_iter().collect(),
+            "{said}"
+        );
+        one_filter_each(&calls);
+        let last = calls.lines().last().unwrap_or_default();
+        assert!(
+            !last.contains("--list") && last.contains(" -F "),
+            "the named mutants ran under their filter: {calls}"
         );
     }
 }
