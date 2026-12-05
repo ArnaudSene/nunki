@@ -2252,7 +2252,7 @@ mod live {
             ("db", 1),
             "{stuck:?}"
         );
-        let removal = engine.removal(&stuck[0].container);
+        let removal = engine.removal(&once.project, &stuck[0].container);
         let removed = Command::new(&removal.program)
             .args(&removal.args)
             .output()

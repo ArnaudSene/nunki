@@ -11,6 +11,7 @@ pub mod cli;
 pub mod docker;
 pub mod fake;
 pub mod local;
+pub mod routed;
 pub mod spawn;
 
 use std::path::{Path, PathBuf};
@@ -67,7 +68,9 @@ pub enum Liveness {
     /// It exists and is not running; the code is what the engine reports.
     Exited(i64),
     /// The engine knows nothing about it — a rebuilt machine, a pruned
-    /// engine, a slot removed.
+    /// engine, a slot removed. Said only by the engine the container was
+    /// lifted on ([`routed`]): another engine not knowing it says nothing
+    /// about it.
     Gone,
 }
 
@@ -134,11 +137,16 @@ impl ExecOutput {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    #[error("{verb} failed ({status}): {stderr}")]
+    #[error("{verb} failed ({status}){}: {stderr}", on(at))]
     Command {
         verb: &'static str,
         status: String,
         stderr: String,
+        /// The endpoint the command was sent to, when nunki pinned it there
+        /// ([`Engine::at`]): what a failure names, so that "the engine did
+        /// not answer" says which engine. Empty when it went wherever the
+        /// machine's configuration pointed.
+        at: String,
     },
     #[error("no container for service {0:?} in project {1:?}")]
     NoContainer(String, String),
@@ -146,6 +154,31 @@ pub enum EngineError {
     Unreadable(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+/// Where an engine answers now, as [`Engine::endpoint`] says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// Every call about a slot lifted now can be sent here again, with the
+    /// same security: the engine's own spelling, opaque to nunki, which it
+    /// hands back to [`Engine::at`].
+    At(String),
+    /// The engine answers, but where it answers cannot be recorded without
+    /// losing what secures it — a `tcp://` address whose TLS lives in the
+    /// environment, not in the address. A slot lifted now is not pinned,
+    /// and this says why, for the launch to say once.
+    Unpinned(String),
+    /// The engine has no such notion (the local engine): never pinned.
+    Nowhere,
+}
+
+/// How a failed command names the endpoint it was pinned to, if any.
+fn on(at: &str) -> String {
+    if at.is_empty() {
+        String::new()
+    } else {
+        format!(" on the engine at {at}")
+    }
 }
 
 /// Everything `nunki` asks of a container engine, and nothing more.
@@ -209,38 +242,42 @@ pub trait Engine: Send + Sync {
         service: &str,
     ) -> Result<Option<String>, EngineError>;
 
-    /// Ask the engine about a container by name or id.
-    fn liveness(&self, container: &str) -> Result<Liveness, EngineError>;
+    /// Ask the engine about a container of Compose project `project`, by
+    /// name or id. The project says which engine to ask ([`routed`]).
+    fn liveness(&self, project: &str, container: &str) -> Result<Liveness, EngineError>;
 
     /// Every container of the Compose project `project`, running or not.
     fn containers(&self, project: &str) -> Result<Vec<Container>, EngineError>;
 
     /// The containers of the Compose project `project` that are up —
-    /// running, paused or restarting, never one that has exited — and the
-    /// host paths each mounts writable. Whether one of them can write a
-    /// given tree is the caller's to decide; this only reports.
+    /// running, paused or restarting, never one that has exited — and, for
+    /// each, every mount it holds: where the mount lands **in the
+    /// container** ([`Mounted::destination`]) and whether the container can
+    /// write it. The host path a mount comes from is not read ([`Mounted`]
+    /// says why). Whether one of them can write a given tree is the
+    /// caller's to decide; this only reports.
     fn writers(&self, project: &str) -> Result<Vec<Writer>, EngineError>;
 
     /// The command line a human runs to stop `container` and keep it, as
     /// data: what a refusal names when a container must be down first.
     /// Never run by nunki itself.
-    fn stopping(&self, container: &str) -> crate::harness::spawn::CommandSpec;
+    fn stopping(&self, project: &str, container: &str) -> crate::harness::spawn::CommandSpec;
 
     /// Stop and remove containers by id, and **never** a volume: not a named
     /// one, which holds what a profile switch must keep, and not an
     /// anonymous one either, which an image's `VOLUME` makes on its own.
-    fn remove(&self, containers: &[String]) -> Result<(), EngineError>;
+    fn remove(&self, project: &str, containers: &[String]) -> Result<(), EngineError>;
 
     /// The command line a human runs to remove `container` and none of its
     /// volumes, as data: what a message names as the way out when a
     /// service's container no longer starts. Never run by nunki itself.
-    fn removal(&self, container: &str) -> crate::harness::spawn::CommandSpec;
+    fn removal(&self, project: &str, container: &str) -> crate::harness::spawn::CommandSpec;
 
     /// Remove the named volume `name`: `Ok(true)` when it was removed,
     /// `Ok(false)` when the engine has no volume by that name — a slot reset
     /// before its first run has none, and that is not a failure. A volume a
     /// container still mounts is an error, and said as one.
-    fn remove_volume(&self, name: &str) -> Result<bool, EngineError>;
+    fn remove_volume(&self, project: &str, name: &str) -> Result<bool, EngineError>;
 
     /// Every named volume of Compose project `project`, as the engine names
     /// it and as the profile declared it ([`ProjectVolume`]). This is what a
@@ -265,4 +302,16 @@ pub trait Engine: Send + Sync {
         options: &[String],
         argv: &[String],
     ) -> crate::harness::spawn::CommandSpec;
+
+    /// The endpoint this engine answers on **now**, as its own command line
+    /// resolves it from the machine's configuration: an address nunki
+    /// records for a slot when it lifts the slot's profile, and reads back
+    /// for every later call about it ([`routed`]), or why it may not be.
+    fn endpoint(&self) -> Result<Endpoint, EngineError>;
+
+    /// This engine with every call sent to `endpoint`, whatever the
+    /// machine's configuration says by the time it is made: the engine a
+    /// slot was lifted on, asked again. An error for an engine that cannot
+    /// be pinned, which never names an endpoint either.
+    fn at(&self, endpoint: &str) -> Result<std::sync::Arc<dyn Engine>, EngineError>;
 }

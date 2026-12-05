@@ -26,8 +26,14 @@ pub const API: &str = "https://api.github.com";
 /// own through [`crate::push::push_to`].
 pub const GIT: &str = "https://github.com/";
 
-/// The host a remote must name for this adapter to answer for it.
+/// GitHub's host, as its web addresses name it.
 const HOST: &str = "github.com";
+
+/// The hosts a remote may name for this adapter to answer for it, compared
+/// ignoring case and nothing else: `github.com`, and `ssh.github.com`,
+/// GitHub's SSH over port 443. Not `www.github.com`, not
+/// `github.com.example.org`.
+const HOSTS: &[&str] = &[HOST, "ssh.github.com"];
 
 pub struct GitHub {
     api: String,
@@ -41,15 +47,20 @@ impl GitHub {
     }
 }
 
-/// The repository a remote URL points at, if it is on GitHub — SSH
-/// (`git@github.com:o/r.git`) and HTTPS alike.
+/// The repository a remote URL points at, if it is on GitHub — scp-like
+/// (`git@github.com:o/r.git`), `ssh://` and `https://` alike.
+///
+/// The host is read from the remote's syntax ([`super::remote::address`])
+/// and must be one of [`HOSTS`] exactly: a host that merely holds
+/// `github.com` somewhere (`notgithub.com`, `github.com.example.org`, a
+/// path segment) is not GitHub, and the push is refused.
 pub fn repo_of_remote(remote: &str) -> Option<Repo> {
-    let path = remote
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches(".git")
-        .rsplit_once(HOST)
-        .map(|(_, rest)| rest.trim_start_matches([':', '/']))?;
+    let address = super::remote::address(remote)?;
+    if !HOSTS.iter().any(|h| address.host.eq_ignore_ascii_case(h)) {
+        return None;
+    }
+    let path = address.path.trim_start_matches('/').trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
     let (owner, name) = path.split_once('/')?;
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;

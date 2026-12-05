@@ -1160,6 +1160,37 @@ fn a_remote_off_github_is_not_asked_and_says_why() {
     }
 }
 
+/// A remote off GitHub whose URL carries a credential is named without it:
+/// `nunki check` prints what it says, and the human's token is not for
+/// their terminal.
+#[test]
+fn a_remote_off_github_is_named_without_its_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = on_github(
+        dir.path(),
+        &common::with_userinfo("https", "user:ghp_secret", "github.com.example.org/o/r.git"),
+    );
+    with_token(&project);
+
+    let mut report = Report::default();
+    nunki::check::forge_protection(&project, "http://127.0.0.1:9", &mut report);
+    let verdicts = forge_verdicts(&report);
+    assert!(!verdicts.is_empty(), "{report:?}");
+    for (_, verdict) in verdicts {
+        match verdict {
+            Verdict::NotChecked(why) => {
+                assert!(why.contains("no adapter for"), "{why}");
+                assert!(
+                    why.contains("(https://github.com.example.org/o/r.git)"),
+                    "{why}"
+                );
+                assert!(!why.contains("ghp_secret"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// A project whose rust fragment reads its versions, with a Dockerfile to
 /// read them into.
 fn with_versions(dir: &Path, dockerfile: &str) -> Project {

@@ -32,6 +32,8 @@
 //! cargo test --test harness_inert -- --ignored --nocapture
 //! ```
 
+mod common;
+
 use std::path::Path;
 
 /// Where the stand-in listens, inside the agent's namespace.
@@ -204,6 +206,7 @@ fn live_a_configuration_planted_in_the_tree_never_reaches_the_harness() {
     let compose_project = nunki::compose::project_name(&project.session(), "one").unwrap();
     let profile = nunki::run::profile_path(&project, "one");
     let _ = engine.down(&profile, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&profile], &compose_project);
 
     let state = nunki::run::start(&project, "planted", &slot, engine.clone(), &engine_bin)
         .expect("the mission starts")
@@ -313,7 +316,7 @@ fn live_a_configuration_planted_in_the_tree_never_reaches_the_harness() {
         "/nunki/start changed under the agent"
     );
 
-    engine.down(&profile, &compose_project, true).unwrap();
+    down.now().unwrap();
     let _ = nunki::slot::rm(&project, "one", true);
 }
 

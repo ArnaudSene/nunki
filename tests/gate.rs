@@ -4,6 +4,8 @@
 //! makes actual commits. A gate that reads git is worth what it reads, and a
 //! fake would only prove that the fake agrees with the code.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1150,6 +1152,7 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
     };
     std::fs::write(&file, "services: {}\n").unwrap();
     let _ = engine.down(&file, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&file], &compose_project);
     lift(false);
 
     let journal = dir.path().join("JOURNAL.md");
@@ -1251,7 +1254,7 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
         other => panic!("the integrator's gate 6 is its system tests: {other:?}"),
     }
 
-    engine.down(&file, &compose_project, true).unwrap();
+    down.now().unwrap();
 }
 
 // ---------------------------------------------------------------------------
