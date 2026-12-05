@@ -1504,25 +1504,76 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
             named(&campaign.chain.scope, &campaign.head)
         )];
     }
+    // The last campaign of the chain reached no mutant — a volet that only
+    // changed tests, say (SPEC 4.4: "un diff qui n'atteint aucun mutant est
+    // une campagne sans survivant"). What gate 7 judges is then the earlier
+    // campaigns' counts alone, and that is said, with the commits they were
+    // measured on: a judgment at this `HEAD` that tried nothing here.
+    let reached_none = campaign.stopped.is_none() && campaign.chain.ran == Some(0);
     let mut lines: Vec<String> = earlier
         .iter()
         .map(|link| format!("{} — {}", named(&link.scope, &link.head), own(link.tried)))
         .collect();
     lines.push(format!(
-        "{} — {}",
+        "{} — {}{}",
         named(&campaign.chain.scope, &campaign.head),
-        own(campaign.chain.ran)
+        own(campaign.chain.ran),
+        if reached_none {
+            ": it reached no mutant"
+        } else {
+            ""
+        }
     ));
     let files = match &campaign.files {
         Some(files) => format!(" over {} file(s)", files.len()),
         None => String::new(),
     };
+    let (sample, carried) = if reached_none {
+        // Its own sample listed nothing: the fraction is the chain's, and
+        // the count it says would read as a sample of nothing.
+        let fraction = match &campaign.chain.sample {
+            Some(sample) if sample.k > 1 => format!(", at the chain's fraction of 1/{}", sample.k),
+            _ => String::new(),
+        };
+        (fraction, carried_from(campaign))
+    } else {
+        (sample, String::new())
+    };
     lines.push(format!(
-        "judged as one campaign at {}{files}{sample} — {counts}, {listed} survivor(s), {open} \
-         without an outcome",
+        "judged as one campaign at {}{files}{sample}{carried} — {counts}, {listed} \
+         survivor(s), {open} without an outcome",
         crate::text::one_line(short(&campaign.head))
     ));
     lines
+}
+
+/// Whose counts a judgment carries when the last campaign of its chain
+/// reached no mutant ([`chain_said`]): the commits the reconstruction's files
+/// were measured on, in the chain's order — or the campaigns before it, when
+/// the files were not counted.
+fn carried_from(campaign: &Campaign) -> String {
+    let on: BTreeSet<&str> = campaign
+        .files
+        .iter()
+        .flat_map(|files| files.values().map(|m| m.on.as_str()))
+        .collect();
+    let heads: Vec<String> = campaign
+        .chain
+        .earlier
+        .iter()
+        .map(|link| link.head.as_str())
+        .filter(|head| on.contains(head))
+        .map(|head| crate::text::one_line(short(head)))
+        .collect();
+    if heads.is_empty() {
+        ", carrying the counts of the campaigns before it, as the last one reached no mutant"
+            .to_string()
+    } else {
+        format!(
+            ", carrying the counts measured at {}, as the last campaign reached no mutant",
+            heads.join(", ")
+        )
+    }
 }
 
 /// [`chain_said`] on the mission folder's own files; nothing when no

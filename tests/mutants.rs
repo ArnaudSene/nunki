@@ -9503,6 +9503,85 @@ fn a_sampled_campaign_says_its_fraction() {
     assert!(!said.contains("sample"), "{said}");
 }
 
+/// A chain whose last campaign reached no mutant says so on that campaign's
+/// line, and its judgment names the commits whose counts it carries — those
+/// its files were measured on, in the chain's order, and only those — at
+/// the chain's fraction rather than as a sample of nothing. Files not
+/// counted are carried from the campaigns before it, unnamed. A last
+/// campaign that tried mutants, or one that stopped short, says none of it.
+#[test]
+fn a_chain_whose_last_campaign_reached_no_mutant_says_whose_counts_it_carries() {
+    let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let link = |head: &str, scope: Scope, tried: u32| mutants::Link {
+        head: head.into(),
+        date: "2026-10-01T10:00:00Z".into(),
+        scope,
+        tried: Some(tried),
+    };
+    let chained = |files: Option<std::collections::BTreeMap<String, Measured>>, ran: u32| {
+        let mut campaign = on_file_at(&c, vec![], Some(7));
+        campaign.files = files;
+        campaign.chain.ran = Some(ran);
+        campaign.chain.scope = Scope::Partial { since: b.clone() };
+        campaign.chain.sample = Some(mutants::Sample {
+            k: 3,
+            listed: 0,
+            paced: Some(60),
+        });
+        campaign.chain.earlier = vec![
+            link(&a, Scope::Full { why: String::new() }, 5),
+            link(&b, Scope::Partial { since: a.clone() }, 2),
+        ];
+        campaign
+    };
+    let said = |campaign: &Campaign| mutants::chain_said(campaign, &Default::default());
+
+    let mut files = counts(&a, &[("src/a.rs", 5)]);
+    files.extend(counts(&b, &[("src/b.rs", 2)]));
+    let lines = said(&chained(Some(files), 0));
+    assert_eq!(lines.len(), 4, "{lines:#?}");
+    assert!(
+        lines[2].ends_with("tried 0: it reached no mutant"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[3].contains(
+            ", at the chain's fraction of 1/3, carrying the counts measured at aaaaaaaaaaaa, \
+             bbbbbbbbbbbb, as the last campaign reached no mutant — tried 7, killed 7"
+        ),
+        "{lines:#?}"
+    );
+    assert!(!lines[3].contains("of 0"), "{lines:#?}");
+
+    // Every file measured again since A: B's counts alone are carried.
+    let lines = said(&chained(Some(counts(&b, &[("src/b.rs", 7)])), 0));
+    assert!(
+        lines[3].contains("carrying the counts measured at bbbbbbbbbbbb, as"),
+        "{lines:#?}"
+    );
+
+    let lines = said(&chained(None, 0));
+    assert!(
+        lines[3].contains(
+            "carrying the counts of the campaigns before it, as the last one reached no mutant"
+        ),
+        "{lines:#?}"
+    );
+
+    // A last campaign that tried mutants carries nothing it has to say.
+    let lines = said(&chained(Some(counts(&c, &[("src/c.rs", 7)])), 2));
+    assert!(lines[2].ends_with("tried 2"), "{lines:#?}");
+    assert!(!lines[3].contains("carrying"), "{lines:#?}");
+    assert!(lines[3].contains("a sample of 1/3 of 0"), "{lines:#?}");
+
+    // Nor one that stopped short: its count is not one of no mutant.
+    let mut stopped = chained(Some(counts(&a, &[("src/a.rs", 5)])), 0);
+    stopped.stopped = Some(mutants::Stopped::Deadline { minutes: 68 });
+    let lines = said(&stopped);
+    assert!(!lines[2].contains("reached no mutant"), "{lines:#?}");
+    assert!(!lines[3].contains("carrying"), "{lines:#?}");
+}
+
 /// The pace a campaign measured is kept when it tried enough mutants, and
 /// is what the next campaign is handed; a campaign that tried too few, or
 /// said no pace, leaves the one on file. A pace file that cannot be read
