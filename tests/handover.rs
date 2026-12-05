@@ -1126,7 +1126,7 @@ fn a_link_in_the_object_store_is_refused_and_slot_reset_recovers_the_slot() {
     // writes nothing through it.
     let committed = commit_in(&slot.tree);
     assert!(committed.status.success(), "{committed:?}");
-    let link = slot.tree.join(".git/objects/ab");
+    let link = free_fan_out(&slot.tree.join(".git/objects"));
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     let coder = holder("m1", "0123abcd4567", Role::Coder);
 
@@ -1186,7 +1186,8 @@ fn a_reset_removes_a_link_from_the_object_store_and_says_so() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("kept"), "kept\n").unwrap();
     let pack = slot.tree.join(".git/objects/pack");
-    std::os::unix::fs::symlink(&outside, slot.tree.join(".git/objects/ab")).unwrap();
+    let fan_out = free_fan_out(&slot.tree.join(".git/objects"));
+    std::os::unix::fs::symlink(&outside, &fan_out).unwrap();
     std::os::unix::fs::symlink(&outside, pack.join("pack-x.idx")).unwrap();
     let fifo = pack.join("pack-y.pack");
     assert!(
@@ -1199,11 +1200,7 @@ fn a_reset_removes_a_link_from_the_object_store_and_says_so() {
 
     let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
 
-    let mut expected = vec![
-        slot.tree.join(".git/objects/ab"),
-        pack.join("pack-x.idx"),
-        fifo,
-    ];
+    let mut expected = vec![fan_out.clone(), pack.join("pack-x.idx"), fifo];
     expected.sort();
     assert_eq!(reset.unplanted, expected);
     for removed in &expected {
@@ -1265,4 +1262,28 @@ fn a_planted_link_among_a_thousand_directories_is_removed_under_a_small_descript
     assert!(said.contains("1 passed"), "the child ran nothing: {said}");
     assert!(std::fs::symlink_metadata(&link).is_err());
     assert_eq!(names(&outside), ["kept"]);
+}
+
+/// Where to plant a link the way an agent would, among the object store's
+/// fan-out directories: the first two-hex name the store does not hold.
+/// Never a fixed one: a commit whose id starts with it makes that directory,
+/// and the plant then fails on "File exists" — measured, once in a few
+/// hundred runs, when a mutation campaign's run met an `ab…` commit.
+fn free_fan_out(objects: &Path) -> PathBuf {
+    (0..=255u8)
+        .map(|n| objects.join(format!("{n:02x}")))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .expect("a store of 256 fan-out directories leaves none to plant in")
+}
+
+/// The name a link is planted under is one the store does not hold, so a
+/// commit that happened to make `ab/` cannot fail the plant.
+#[test]
+fn a_link_is_planted_under_a_fan_out_name_the_store_does_not_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let objects = dir.path().join("objects");
+    for held in ["00", "01", "ab"] {
+        std::fs::create_dir_all(objects.join(held)).unwrap();
+    }
+    assert_eq!(free_fan_out(&objects), objects.join("02"));
 }
