@@ -1530,6 +1530,23 @@ if [ -n "$names" ] || [ -n "$budget" ] || [ -n "$fixed" ]; then
     [ "$fit" -ge 1 ] || fit=1
     k=$(((n + fit - 1) / fit))
   fi
+  # A scope that reaches no mutant — the listing succeeded, and it is empty:
+  # a branch that changed only tests, say — is a campaign without survivors,
+  # whatever its budget, pace or fraction (SPEC 4.4, gate 7): there is
+  # nothing to sample, and no sample to hand the tool as a filter. Drawn
+  # anyway, the sample came out empty and the campaign said it measured
+  # nothing — at 1/3, on a partial campaign handed one file of `tests/`,
+  # the chain stopped there for good. And an empty filter handed to `-F`
+  # would select every mutant of the crate. It says what it ran at, as a
+  # listed campaign does, so that a partial one keeps its chain's fraction.
+  # Mutants handed by name never make an empty list: they are in it, every
+  # one of them found above or the campaign stopped there, so they run
+  # whatever the scope of their branch reaches.
+  if [ "$n" -eq 0 ]; then
+    printf '{"sampled":%s,"listed":0,"paced":%s}\n' "$k" "$pace"
+    printf '{"campaign":"done","tried":0,"found":0,"missed":0,"by_file":true}\n'
+    exit 0
+  fi
   if [ "$n" -gt 0 ] && [ "$k" -gt "$n" ]; then
     k=$n
   fi

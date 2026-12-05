@@ -80,6 +80,11 @@ impl World {
     }
 
     fn shaped(lots: usize, integration: Integration) -> Self {
+        Self::framed(header_of(lots, integration))
+    }
+
+    /// A world whose mission is framed with `header`.
+    fn framed(header: Header) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let hq_root = dir.path().join("nunki").join(nunki::project::HQ_DIR);
         std::fs::create_dir_all(hq_root.join("locks")).unwrap();
@@ -140,19 +145,13 @@ impl World {
             project,
             tree,
         };
-        nunki::mission::dir::create(
-            &world.project.hq_root,
-            "m1",
-            &header_of(lots, integration.clone()),
-            "do it",
-        )
-        .unwrap();
+        nunki::mission::dir::create(&world.project.hq_root, "m1", &header, "do it").unwrap();
         let store = Store::open(&world.project.hq_root).unwrap();
         store
             .save(&MissionState {
                 id: "m1".into(),
                 slot: "one".into(),
-                flow: Flow::new(header_of(lots, integration)).unwrap(),
+                flow: Flow::new(header).unwrap(),
                 run: None,
                 run_account: None,
                 app: None,
@@ -5355,4 +5354,458 @@ fn a_new_volet_that_resumes_the_coders_session_starts_with_no_verdict() {
         "the launch resumes the coder's session"
     );
     assert_eq!(world.verdict_file(), "", "and starts with no verdict");
+}
+
+// ---------------------------------------------------------------------------
+// A chain whose last campaign reached no mutant (SPEC 4.4, gate 7).
+// ---------------------------------------------------------------------------
+
+/// The hash the shipped Rust script keys a mutant with — its file and its
+/// description, as one JSON string — written again here, as in
+/// `tests/init.rs`, so that the test knows which mutants a sample holds.
+#[cfg(unix)]
+fn sample_key(file: &str, description: &str) -> u64 {
+    serde_json::to_string(&[file, description])
+        .unwrap()
+        .chars()
+        .fold(5381u64, |h, c| (h * 33 + u64::from(c)) % 1_000_003)
+}
+
+/// A stand-in `cargo mutants` that answers as 27.1.0 does: `--in-diff`
+/// reaches the mutants of `src/new.rs` only when the diff changes that file,
+/// and lists nothing at all — not `[]` — when it reaches none; `-F` selects
+/// by `jq`'s regex; a run writes `mutants.out` with every mutant caught.
+/// `{listing}` is the file of the mutants `src/new.rs` holds.
+#[cfg(unix)]
+const CARGO_MUTANTS: &str = r#"#!/bin/sh
+out=""
+re=""
+list=0
+diff=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out=$2; shift ;;
+    -F) re=$2; shift ;;
+    --in-diff) diff=$2; shift ;;
+    --list) list=1 ;;
+  esac
+  shift
+done
+if [ -n "$diff" ] && ! grep -q '^+++ b/src/new.rs' "$diff"; then
+  echo ' INFO No mutants to filter' >&2
+  exit 0
+fi
+sel=$(jq -c --arg re "$re" '[.[] | select($re == "" or (.name | test($re)))]' '{listing}')
+if [ "$list" = 1 ]; then
+  printf '%s\n' "$sel"
+  exit 0
+fi
+mkdir -p "$out/mutants.out"
+printf '%s' "$sel" > "$out/mutants.out/mutants.json"
+printf '%s' "$sel" | jq '{
+    outcomes: ([{scenario: "Baseline", summary: "Success"}]
+      + [.[] | {scenario: {Mutant: .}, summary: "CaughtMutant",
+                phase_results: [{duration: 2.0}]}]),
+    total_mutants: length, missed: 0, caught: length, timeout: 0, unviable: 0
+  }' > "$out/mutants.out/outcomes.json"
+"#;
+
+/// A world where the campaign really runs: the Rust stack's `mutation.sh`
+/// as `nunki init` ships it, against [`CARGO_MUTANTS`], launched through a
+/// [`nunki::engine::local::LocalEngine`] — the gates still read the fake
+/// engine. `standard`, with a budget of 5 minutes at the default pace of
+/// 60 s a mutant: the 12 mutants of the first campaign do not fit, and it
+/// draws a sample of 1/3, as `followup-fixes`' did.
+#[cfg(unix)]
+struct Campaigns {
+    world: World,
+    engine: Arc<nunki::engine::local::LocalEngine>,
+    /// How many of the 12 mutants the sample of 1/3 holds.
+    sampled: u32,
+}
+
+#[cfg(unix)]
+impl Campaigns {
+    fn new(max_volets: u32) -> Self {
+        let mut header = header_of(
+            1,
+            Integration::None {
+                reason: "no external service is involved".into(),
+            },
+        );
+        header.rigor = nunki::mission::Rigor::Standard;
+        header.bounds.mutation_minutes = 5;
+        header.bounds.max_volets = max_volets;
+        let world = World::framed(header);
+
+        let fragment = world.project.fragment("rust");
+        let stand_in = fragment.join("stand-in");
+        std::fs::create_dir_all(&stand_in).unwrap();
+        let mut listing = Vec::new();
+        let mut sampled = 0;
+        for i in 0..12 {
+            let description = format!("replace two -> u8 with {i}");
+            if sample_key("src/new.rs", &description).is_multiple_of(3) {
+                sampled += 1;
+            }
+            listing.push(serde_json::json!({
+                "name": format!("src/new.rs:1:22: {description}"),
+                "file": "src/new.rs",
+                "span": {"start": {"line": 1, "column": 22}, "end": {"line": 1, "column": 23}},
+            }));
+        }
+        assert!(sampled > 0, "the sample of 1/3 holds none of the 12");
+        let file = stand_in.join("listing.json");
+        std::fs::write(&file, serde_json::to_string(&listing).unwrap()).unwrap();
+        let cargo = stand_in.join("cargo");
+        std::fs::write(
+            &cargo,
+            CARGO_MUTANTS.replace("{listing}", &file.display().to_string()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (_, shipped, _) = nunki::init::fragment("rust")
+            .into_iter()
+            .find(|(name, _, _)| *name == nunki::mutants::SCRIPT)
+            .expect("the Rust stack ships a mutation.sh");
+        std::fs::write(fragment.join("shipped.sh"), shipped).unwrap();
+
+        let proof = world.tree.with_file_name("one-proof");
+        let run = world.tree.with_file_name("one-run");
+        std::fs::create_dir_all(&proof).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let engine = Arc::new(nunki::engine::local::LocalEngine::new(&[
+            (nunki::exec::PROOF_AT, proof.as_path()),
+            (nunki::run::TREE_AT, world.tree.as_path()),
+            (nunki::engine::spawn::RUN_DIR, run.as_path()),
+            (nunki::run::STACK_AT, fragment.as_path()),
+        ]));
+        use nunki::engine::Engine;
+        engine.up(Path::new("profile"), "local").unwrap();
+        let campaigns = Self {
+            world,
+            engine,
+            sampled,
+        };
+        campaigns.script("");
+        campaigns
+    }
+
+    /// The stack's `mutation.sh`: the shipped script, run with the stand-in
+    /// tool first on its path, after `before` — what an older script did
+    /// differently. Rewritten, it is what `nunki init --refresh` leaves.
+    fn script(&self, before: &str) {
+        let fragment = self.world.project.fragment("rust");
+        let script = fragment.join(nunki::mutants::SCRIPT);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n# nunki-tool-version: echo cargo-mutants 27.1.0\n{before}\
+                 PATH=\"{}:$PATH\" exec sh \"{}\" \"$@\"\n",
+                fragment.join("stand-in").display(),
+                fragment.join("shipped.sh").display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The campaign, launched and read back until it is over, through the
+    /// entry point the monitor and `nunki mission mutants` call; with how it
+    /// was launched, when it was.
+    fn run(&self) -> (Option<nunki::mutants::Scope>, nunki::mutants::Progress) {
+        let mut scope = None;
+        let started = std::time::Instant::now();
+        loop {
+            match verify::campaign(&self.world.project, "m1", self.engine.clone()).unwrap() {
+                nunki::mutants::Progress::Started { scope: s, .. } => scope = Some(s),
+                nunki::mutants::Progress::Running { .. }
+                    if started.elapsed() < std::time::Duration::from_secs(60) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
+                other => return (scope, other),
+            }
+        }
+    }
+
+    /// The coder's lot: `src/new.rs`, and a resume block naming it. Its
+    /// `PR.md` is left empty, so the final gates send it back once, on gate
+    /// 5, with gate 7 green on the full campaign.
+    fn lot(&self) {
+        self.world
+            .commit("src/new.rs", "pub fn two() -> u8 { 2 }\n", "L1");
+        self.world.journal_names_head();
+        self.world.coder_finished_the_lot();
+        self.world.hold();
+    }
+
+    /// The volet gate 5 sent: a test, and nothing else in the tree — what
+    /// `followup-fixes`' next commit was — and the `PR.md` it owed.
+    fn volet_of_a_test(&self) {
+        self.world.commit(
+            "tests/engine.rs",
+            "#[test]\nfn two() {\n    assert_eq!(2, 2);\n}\n",
+            "a test, nothing else",
+        );
+        std::fs::write(
+            self.world.mission().join("PR.md"),
+            "# What this changes\n\nA function, and its test.\n",
+        )
+        .unwrap();
+        self.world.journal_names_head();
+        self.world.coder_finished_the_lot();
+    }
+
+    /// Gates, and the decision gate 7 took the last time it was played.
+    fn gates(&self) -> (Vec<Step>, nunki::gate::Decision) {
+        let steps = self.world.verify().unwrap();
+        let mutation = steps
+            .iter()
+            .rev()
+            .find_map(|s| match s {
+                Step::Gates { report, .. } => report
+                    .outcomes
+                    .iter()
+                    .find(|o| o.gate == Gate::Mutation)
+                    .map(|o| o.decision.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("gate 7 was not played: {steps:?}"));
+        (steps, mutation)
+    }
+}
+
+/// A full campaign judged and passing at A, sampled at 1/3. Then a volet
+/// whose commit touches only `tests/`. The recheck since A reaches no
+/// mutant, ends `done` having tried 0, and gate 7 judges the chain as one
+/// campaign carrying A's counts: it passes as it passed at A, and the
+/// mission is `Verified`. `mission status` says the last campaign reached
+/// no mutant and that the judgment carries A's counts.
+#[cfg(unix)]
+#[test]
+fn a_chain_whose_last_campaign_reached_no_mutant_passes_on_the_counts_it_carries() {
+    let c = Campaigns::new(3);
+    c.lot();
+    let a = c.world.head();
+
+    let (scope, ended) = c.run();
+    assert!(
+        matches!(scope, Some(nunki::mutants::Scope::Full { .. })),
+        "{scope:?}"
+    );
+    assert!(
+        matches!(
+            ended,
+            nunki::mutants::Progress::Finished { survivors: 0, .. }
+        ),
+        "{ended:?}"
+    );
+    let first = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    assert_eq!(first.head, a);
+    assert_eq!(first.tried, Some(c.sampled), "{first:?}");
+    assert_eq!(first.chain.sample.map(|s| (s.k, s.listed)), Some((3, 12)));
+
+    // Judged and passing at A; gate 5 sends the coder back.
+    let (_, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed);
+    assert!(
+        matches!(
+            c.world.state().flow.stage(),
+            Stage::Coding {
+                work: Work::Volet { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        c.world.state().flow.stage()
+    );
+
+    // The final gates judge A's measure; the recheck at this HEAD is owed.
+    c.volet_of_a_test();
+    let (steps, mutation) = c.gates();
+    assert_eq!(c.world.state().flow.stage(), &Stage::FinalCampaign);
+    assert!(
+        matches!(&mutation, nunki::gate::Decision::Unplayed(why) if why.contains("the recheck at this HEAD is owed")),
+        "{steps:?}"
+    );
+
+    // The recheck: partial since A, at the chain's fraction, over the test
+    // alone — it reaches no mutant.
+    let (scope, ended) = c.run();
+    assert_eq!(
+        scope,
+        Some(nunki::mutants::Scope::Partial { since: a.clone() })
+    );
+    assert!(
+        matches!(
+            ended,
+            nunki::mutants::Progress::Finished { survivors: 0, .. }
+        ),
+        "the recheck that reached no mutant did not finish: {ended:?}"
+    );
+    let chain = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    assert_eq!(chain.head, c.world.head());
+    assert_eq!(chain.chain.ran, Some(0), "{chain:?}");
+    assert_eq!(chain.chain.sample.map(|s| (s.k, s.listed)), Some((3, 0)));
+    assert_eq!(chain.tried, Some(c.sampled), "A's counts, carried");
+    assert_eq!(
+        chain
+            .files
+            .as_ref()
+            .map(|f| f.values().map(|m| m.on.clone()).collect::<Vec<_>>()),
+        Some(vec![a.clone()])
+    );
+
+    let (steps, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed);
+    assert!(matches!(steps.last(), Some(Step::Verified)), "{steps:?}");
+    assert_eq!(c.world.state().flow.stage(), &Stage::Verified);
+
+    let said = verify::chain_as_judged(&c.world.project, "m1").unwrap();
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(
+        said[1].ends_with("tried 0: it reached no mutant"),
+        "{said:#?}"
+    );
+    assert!(
+        said[2].contains(&format!(
+            "carrying the counts measured at {}, as the last campaign reached no mutant",
+            &a[..12]
+        )) && said[2].contains(&format!("tried {}, killed {}", c.sampled, c.sampled))
+            && said[2].contains("at the chain's fraction of 1/3")
+            && !said[2].contains("of 0"),
+        "{said:#?}"
+    );
+}
+
+/// How a mission this defect stopped gets going again. With the script as
+/// it was, the recheck that reached no mutant measured nothing; gate 7 is
+/// red on it, and with no volet left the mission is handed over
+/// (`AwaitingHuman(VoletsExhausted)`), as `followup-fixes` was.
+///
+/// Then `mutation.sh` is brought up to the fixed one — what `nunki init
+/// --refresh` does — and the campaign on that same content is run again,
+/// as `nunki mission mutants` runs it, without `--again`: not refused as
+/// "already measured nothing", and full on its own, because the script it
+/// runs with changed. `nunki mission retry` grants one volet; the coder
+/// changes nothing, and the mission is `Verified` on that campaign.
+#[cfg(unix)]
+#[test]
+fn a_mission_stopped_on_a_recheck_that_measured_nothing_goes_again_once_its_script_is_fixed() {
+    let c = Campaigns::new(1);
+    // What the Rust script did before the fix, under a fraction and on a
+    // scope that reaches no mutant: an empty sample, and an exit 1.
+    c.script(
+        "case \" $* \" in\n  *\" src/\"*) ;;\n  *)\n    \
+         if [ -n \"${NUNKI_MUTATION_SAMPLE:-}\" ]; then\n      \
+         echo 'nunki: a sample of 1/3 of the 0 mutants this campaign reaches holds none of \
+         them, so it measured nothing' >&2\n      exit 1\n    fi\n    ;;\nesac\n",
+    );
+    c.lot();
+    let a = c.world.head();
+    let (_, ended) = c.run();
+    assert!(
+        matches!(ended, nunki::mutants::Progress::Finished { .. }),
+        "{ended:?}"
+    );
+    let (_, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed);
+    // Recorded earlier than this test runs, as a real campaign is: gate 7
+    // counts a failed attempt's stderr only when it was written after that
+    // date, to the second, and here both would fall in the same one.
+    let mut first = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    first.date = "2026-12-05T10:00:00Z".into();
+    nunki::mutants::write(&c.world.mission(), &first).unwrap();
+    c.volet_of_a_test();
+    c.gates();
+    assert_eq!(c.world.state().flow.stage(), &Stage::FinalCampaign);
+
+    let (scope, ended) = c.run();
+    assert_eq!(
+        scope,
+        Some(nunki::mutants::Scope::Partial { since: a.clone() })
+    );
+    assert!(
+        matches!(ended, nunki::mutants::Progress::CouldNotRun(_)),
+        "{ended:?}"
+    );
+    let (_, mutation) = c.gates();
+    match mutation {
+        nunki::gate::Decision::Failed(why) => {
+            assert!(why.contains("already run and measured nothing"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        matches!(
+            c.world.state().flow.stage(),
+            Stage::AwaitingHuman(Handover::VoletsExhausted { .. })
+        ),
+        "{:?}",
+        c.world.state().flow.stage()
+    );
+
+    // The fixed script, and the campaign on the same content again.
+    // `nunki init --refresh` refuses while a container of the project is
+    // up, so the slot's container comes back with an empty `/run/nunki`
+    // (a tmpfs): what the run directory holds here.
+    c.script("");
+    let run = c.world.tree.with_file_name("one-run");
+    std::fs::remove_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let (scope, ended) = c.run();
+    match scope {
+        Some(nunki::mutants::Scope::Full { why }) => {
+            assert!(
+                why.contains("mutation.sh or its tool's version changed"),
+                "{why}"
+            )
+        }
+        other => panic!("the campaign was not run again in full: {other:?}"),
+    }
+    assert!(
+        matches!(
+            ended,
+            nunki::mutants::Progress::Finished { survivors: 0, .. }
+        ),
+        "{ended:?}\n{}",
+        std::fs::read_dir(c.world.mission().join("runs"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| format!(
+                "{}:\n{}",
+                e.path().display(),
+                std::fs::read_to_string(e.path()).unwrap_or_default()
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let on_file = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    assert_eq!(on_file.head, c.world.head());
+    assert_eq!(on_file.tried, Some(c.sampled), "{on_file:?}");
+
+    nunki::lifecycle::retry(
+        &c.world.project,
+        "m1",
+        "mutation.sh refreshed; the campaign at HEAD has run",
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            c.world.state().flow.stage(),
+            Stage::Coding {
+                work: Work::Volet { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        c.world.state().flow.stage()
+    );
+    c.world.coder_finished_the_lot();
+    let (steps, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed);
+    assert!(matches!(steps.last(), Some(Step::Verified)), "{steps:?}");
 }
