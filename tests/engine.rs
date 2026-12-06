@@ -2174,13 +2174,17 @@ fn two_engines() -> (
     let orb = std::sync::Arc::new(
         FakeEngine::default()
             .with_liveness("c-agent", Liveness::Running)
+            .with_container("agent", "c-agent")
+            .with_compose_volume("nunki-s-one_proof", "proof")
             .with_exec(ExecOutput {
                 status: 0,
                 stdout: "nunki-run-running\n".into(),
                 stderr: String::new(),
             }),
     );
-    let desktop = std::sync::Arc::new(FakeEngine::default());
+    // Its own container for the agent, so that an answer from the wrong
+    // engine is told apart from the right one's.
+    let desktop = std::sync::Arc::new(FakeEngine::default().with_container("agent", "c-desktop"));
     let machine = std::sync::Arc::new(
         FakeEngine::default()
             .answering_at(ORB)
@@ -2586,6 +2590,29 @@ fn the_routed_engine_passes_every_gesture_and_its_answer_to_the_engine_the_slot_
             Call::Pause("nunki-s-one".into(), services.clone()),
             Call::Unpause("nunki-s-one".into(), services.clone()),
             Call::Kill("nunki-s-one".into(), services),
+        ]
+    );
+    // What the pinned engine answers is what comes back: its container for
+    // the service, and its volumes — never the current engine's.
+    assert_eq!(
+        engine
+            .container_of(&file(), "nunki-s-one", "agent")
+            .unwrap()
+            .as_deref(),
+        Some("c-agent")
+    );
+    assert_eq!(
+        engine.project_volumes("nunki-s-one").unwrap(),
+        [nunki::engine::ProjectVolume {
+            name: "nunki-s-one_proof".into(),
+            key: "proof".into(),
+        }]
+    );
+    assert_eq!(
+        orb.calls()[4..],
+        [
+            Call::ContainerOf("nunki-s-one".into(), "agent".into()),
+            Call::ProjectVolumes("nunki-s-one".into()),
         ]
     );
     assert!(desktop.calls().is_empty(), "{:?}", desktop.calls());

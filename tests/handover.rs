@@ -1287,3 +1287,47 @@ fn a_link_is_planted_under_a_fan_out_name_the_store_does_not_hold() {
     }
     assert_eq!(free_fan_out(&objects), objects.join("02"));
 }
+
+/// What `nunki slot reset` runs first, asked directly: on an object store
+/// with a planted link, the link is gone afterwards, what it pointed at is
+/// untouched, and the link's own path is what comes back. A store holding
+/// only files and directories is left exactly as it was, and nothing is
+/// said removed.
+#[test]
+fn unplanting_removes_a_planted_link_itself_and_returns_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("slot");
+    let objects = tree.join(".git/objects");
+    std::fs::create_dir_all(objects.join("pack")).unwrap();
+    std::fs::create_dir_all(objects.join("00")).unwrap();
+    std::fs::write(objects.join("00/1234"), "an object\n").unwrap();
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+
+    assert_eq!(
+        nunki::git::unplant_objects(&tree).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(names(&objects), ["00", "pack"]);
+
+    let link = free_fan_out(&objects);
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(
+        nunki::git::unplant_objects(&tree).unwrap(),
+        std::slice::from_ref(&link)
+    );
+    assert!(
+        std::fs::symlink_metadata(&link).is_err(),
+        "the link is still there"
+    );
+    assert_eq!(names(&outside), ["kept"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(objects.join("00/1234")).unwrap(),
+        "an object\n"
+    );
+}
