@@ -5375,10 +5375,10 @@ fn sample_key(file: &str, description: &str) -> u64 {
 }
 
 /// A stand-in `cargo mutants` that answers as 27.1.0 does: `--in-diff`
-/// reaches the mutants of `src/new.rs` only when the diff changes that file,
+/// reaches the mutants of a file only when the diff changes that file,
 /// and lists nothing at all — not `[]` — when it reaches none; `-F` selects
 /// by `jq`'s regex; a run writes `mutants.out` with every mutant caught.
-/// `{listing}` is the file of the mutants `src/new.rs` holds.
+/// `{listing}` is the file of the mutants the crate holds.
 #[cfg(unix)]
 const CARGO_MUTANTS: &str = r#"#!/bin/sh
 out=""
@@ -5394,11 +5394,17 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ -n "$diff" ] && ! grep -q '^+++ b/src/new.rs' "$diff"; then
-  echo ' INFO No mutants to filter' >&2
-  exit 0
+files=null
+if [ -n "$diff" ]; then
+  files=$(sed -n 's|^+++ b/||p' "$diff" | jq -R -s -c 'split("\n") | map(select(. != ""))')
+  if [ "$(jq --argjson files "$files" '[.[] | select(.file as $f | any($files[]; . == $f))] | length' '{listing}')" = 0 ]; then
+    echo ' INFO No mutants to filter' >&2
+    exit 0
+  fi
 fi
-sel=$(jq -c --arg re "$re" '[.[] | select($re == "" or (.name | test($re)))]' '{listing}')
+sel=$(jq -c --arg re "$re" --argjson files "$files" '[.[]
+  | select($files == null or (.file as $f | any($files[]; . == $f)))
+  | select($re == "" or (.name | test($re)))]' '{listing}')
 if [ "$list" = 1 ]; then
   printf '%s\n' "$sel"
   exit 0
@@ -5423,13 +5429,35 @@ printf '%s' "$sel" | jq '{
 struct Campaigns {
     world: World,
     engine: Arc<nunki::engine::local::LocalEngine>,
-    /// How many of the 12 mutants the sample of 1/3 holds.
+    /// How many of `src/new.rs`'s mutants the sample holds.
     sampled: u32,
+    /// What makes this world's tree its own: written into its lot, so that
+    /// no two worlds of this file share a tree. A campaign's tag is its
+    /// fingerprint, and the local engine runs every world's campaigns on
+    /// one host — where a real one gives each slot its own container — so
+    /// two worlds measuring the same tree at once reaped each other's
+    /// campaign (seen with four of them in parallel: "it stopped without
+    /// saying it had finished, after 0 line(s)").
+    world_id: usize,
 }
+
+/// The next [`Campaigns::world_id`].
+#[cfg(unix)]
+static NEXT_WORLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(unix)]
 impl Campaigns {
     fn new(max_volets: u32) -> Self {
+        let mutants: Vec<(&str, String)> = (0..12)
+            .map(|i| ("src/new.rs", format!("replace two -> u8 with {i}")))
+            .collect();
+        Self::with(max_volets, 5, &mutants, 3)
+    }
+
+    /// A world whose crate holds `mutants` — a file and a description each —
+    /// with a budget of `minutes`; `sampled` counts those of `src/new.rs`
+    /// the sample of 1/`k` holds.
+    fn with(max_volets: u32, minutes: u32, mutants: &[(&str, String)], k: u64) -> Self {
         let mut header = header_of(
             1,
             Integration::None {
@@ -5437,7 +5465,7 @@ impl Campaigns {
             },
         );
         header.rigor = nunki::mission::Rigor::Standard;
-        header.bounds.mutation_minutes = 5;
+        header.bounds.mutation_minutes = minutes;
         header.bounds.max_volets = max_volets;
         let world = World::framed(header);
 
@@ -5446,18 +5474,17 @@ impl Campaigns {
         std::fs::create_dir_all(&stand_in).unwrap();
         let mut listing = Vec::new();
         let mut sampled = 0;
-        for i in 0..12 {
-            let description = format!("replace two -> u8 with {i}");
-            if sample_key("src/new.rs", &description).is_multiple_of(3) {
+        for (file, description) in mutants {
+            if *file == "src/new.rs" && sample_key(file, description).is_multiple_of(k) {
                 sampled += 1;
             }
             listing.push(serde_json::json!({
-                "name": format!("src/new.rs:1:22: {description}"),
-                "file": "src/new.rs",
+                "name": format!("{file}:1:22: {description}"),
+                "file": file,
                 "span": {"start": {"line": 1, "column": 22}, "end": {"line": 1, "column": 23}},
             }));
         }
-        assert!(sampled > 0, "the sample of 1/3 holds none of the 12");
+        assert!(sampled > 0, "the sample of 1/{k} holds none of src/new.rs");
         let file = stand_in.join("listing.json");
         std::fs::write(&file, serde_json::to_string(&listing).unwrap()).unwrap();
         let cargo = stand_in.join("cargo");
@@ -5490,6 +5517,7 @@ impl Campaigns {
             world,
             engine,
             sampled,
+            world_id: NEXT_WORLD.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         };
         campaigns.script("");
         campaigns
@@ -5538,8 +5566,11 @@ impl Campaigns {
     /// `PR.md` is left empty, so the final gates send it back once, on gate
     /// 5, with gate 7 green on the full campaign.
     fn lot(&self) {
-        self.world
-            .commit("src/new.rs", "pub fn two() -> u8 { 2 }\n", "L1");
+        self.world.commit(
+            "src/new.rs",
+            &format!("pub fn two() -> u8 {{ 2 }}\n// world {}\n", self.world_id),
+            "L1",
+        );
         self.world.journal_names_head();
         self.world.coder_finished_the_lot();
         self.world.hold();
@@ -5811,4 +5842,148 @@ fn a_mission_stopped_on_a_recheck_that_measured_nothing_goes_again_once_its_scri
     let (steps, mutation) = c.gates();
     assert_eq!(mutation, nunki::gate::Decision::Passed);
     assert!(matches!(steps.last(), Some(Step::Verified)), "{steps:?}");
+}
+
+/// The world of a chain at 1/8: sixteen mutants in `src/new.rs`, a budget
+/// of 3 minutes at 60 s a mutant — two fit, so the full campaign draws 1/8
+/// — and two mutants in `src/other.rs`, which the volet changes: both off
+/// the draw at 1/8 when `drawn` is false, one on it when it is true.
+#[cfg(unix)]
+fn a_chain_at_one_in_eight(drawn: bool) -> (Campaigns, Vec<String>) {
+    let mut mutants: Vec<(&str, String)> = (0..16)
+        .map(|i| ("src/new.rs", format!("replace two -> u8 with {i}")))
+        .collect();
+    let mut other = Vec::new();
+    let mut i = 0;
+    while other.len() < 2 {
+        let description = format!("replace other -> u8 with {i}");
+        let on = sample_key("src/other.rs", &description).is_multiple_of(8);
+        if on == (drawn && other.is_empty()) {
+            other.push(description);
+        }
+        i += 1;
+    }
+    let names = other
+        .iter()
+        .map(|d| format!("src/other.rs:1:22: {d}"))
+        .collect();
+    mutants.extend(other.into_iter().map(|d| ("src/other.rs", d)));
+    (Campaigns::with(3, 3, &mutants, 8), names)
+}
+
+/// A full campaign at 1/8, judged and passing at A; gate 5 sends the coder
+/// back, and the volet changes `src/other.rs`, which holds two mutants: the
+/// recheck since A runs at the chain's fraction of 1/8 over fewer mutants
+/// than 8. What it measured is recorded in the chain, and gate 7 judges it
+/// to `Verified`. Returns A and the chain on file.
+#[cfg(unix)]
+fn a_recheck_at_one_in_eight(c: &Campaigns) -> (String, nunki::mutants::Campaign) {
+    c.lot();
+    let a = c.world.head();
+    let (scope, ended) = c.run();
+    assert!(
+        matches!(scope, Some(nunki::mutants::Scope::Full { .. })),
+        "{scope:?}"
+    );
+    assert!(
+        matches!(ended, nunki::mutants::Progress::Finished { .. }),
+        "{ended:?}"
+    );
+    let first = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    assert_eq!(first.chain.sample.map(|s| (s.k, s.listed)), Some((8, 16)));
+    assert_eq!(first.tried, Some(c.sampled), "{first:?}");
+    let (_, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed);
+
+    c.world.commit(
+        "src/other.rs",
+        "pub fn other() -> u8 { 3 }\n",
+        "a second function",
+    );
+    std::fs::write(
+        c.world.mission().join("PR.md"),
+        "# What this changes\n\nTwo functions.\n",
+    )
+    .unwrap();
+    c.world.journal_names_head();
+    c.world.coder_finished_the_lot();
+    let (_, _) = c.gates();
+    assert_eq!(c.world.state().flow.stage(), &Stage::FinalCampaign);
+
+    let (scope, ended) = c.run();
+    assert_eq!(
+        scope,
+        Some(nunki::mutants::Scope::Partial { since: a.clone() })
+    );
+    assert!(
+        matches!(
+            ended,
+            nunki::mutants::Progress::Finished { survivors: 0, .. }
+        ),
+        "the recheck at 1/8 over two mutants was not recorded: {ended:?}"
+    );
+    let chain = nunki::mutants::read(&c.world.mission()).unwrap().unwrap();
+    assert_eq!(chain.head, c.world.head());
+    assert_eq!(chain.chain.sample.map(|s| (s.k, s.listed)), Some((8, 2)));
+
+    let (steps, mutation) = c.gates();
+    assert_eq!(mutation, nunki::gate::Decision::Passed, "{steps:?}");
+    assert!(matches!(steps.last(), Some(Step::Verified)), "{steps:?}");
+    (a, chain)
+}
+
+/// A recheck at the chain's fraction of 1/8 whose scope reaches two
+/// mutants, neither of them in the draw: the chain's sample holds none of
+/// them, a measurement (ruled by the owner on 2026-12-07). It ends `done`
+/// having tried 0, is recorded in its chain carrying A's counts, gate 7
+/// passes on them, and `mission status` says the sample held none of the
+/// mutants it reached and that the judgment carries A's counts.
+#[cfg(unix)]
+#[test]
+fn a_recheck_whose_draw_at_the_chains_fraction_is_empty_passes_on_the_counts_it_carries() {
+    let (c, _) = a_chain_at_one_in_eight(false);
+    let (a, chain) = a_recheck_at_one_in_eight(&c);
+    assert_eq!(chain.chain.ran, Some(0), "{chain:?}");
+    assert_eq!(chain.tried, Some(c.sampled), "A's counts, carried");
+    assert_eq!(
+        chain
+            .files
+            .as_ref()
+            .map(|f| f.values().map(|m| m.on.clone()).collect::<Vec<_>>()),
+        Some(vec![a.clone()])
+    );
+
+    let said = verify::chain_as_judged(&c.world.project, "m1").unwrap();
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(
+        said[1].ends_with("tried 0: its sample of 1/8 held none of the 2 mutant(s) it reached"),
+        "{said:#?}"
+    );
+    assert!(
+        said[2].contains(&format!(
+            "carrying the counts measured at {}, as the last campaign's sample held none of \
+             its mutants",
+            &a[..12]
+        )) && said[2].contains(&format!("tried {}, killed {}", c.sampled, c.sampled))
+            && said[2].contains("at the chain's fraction of 1/8"),
+        "{said:#?}"
+    );
+}
+
+/// A recheck at the chain's fraction of 1/8 whose scope reaches two
+/// mutants, one of them in the draw: it says it ran at 1/8 — never at a
+/// fraction lowered to the mutants it listed, which the chain's record
+/// refuses as "not recorded alone" — and is recorded in its chain, its one
+/// mutant added to A's counts.
+#[cfg(unix)]
+#[test]
+fn a_recheck_at_one_in_eight_over_fewer_than_eight_mutants_is_recorded_in_its_chain() {
+    let (c, names) = a_chain_at_one_in_eight(true);
+    let (a, chain) = a_recheck_at_one_in_eight(&c);
+    assert_eq!(chain.chain.ran, Some(1), "{chain:?}");
+    assert_eq!(chain.tried, Some(c.sampled + 1), "{chain:?}");
+    let files = chain.files.as_ref().unwrap();
+    assert_eq!(files["src/new.rs"].on, a);
+    assert_eq!(files["src/other.rs"].on, chain.head);
+    assert_eq!(files["src/other.rs"].tried, 1, "{names:?}");
 }

@@ -704,26 +704,43 @@ pub struct Sample {
     /// The seconds a mutant the script sized the sample with, when it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paced: Option<u32>,
+    /// How many mutants the tool ran that the campaign did not choose, when
+    /// it ran any ([`Sampled::extras`]): run, and neither judged nor counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras: Option<u32>,
 }
 
 impl Sample {
-    /// "a sample of 1/3 of 48, sized at 20 s a mutant", or "the whole of 48".
+    /// "a sample of 1/3 of 48, sized at 20 s a mutant", or "the whole of 48";
+    /// followed by ", and 4 mutant(s) not chosen ran unjudged" when the tool
+    /// ran mutants against the filter.
     pub fn said(&self) -> String {
         let paced = match self.paced {
             Some(s) => format!(", sized at {s} s a mutant"),
             None => String::new(),
         };
+        let extras = match self.extras {
+            Some(n) if n > 0 => format!(
+                ", and {n} mutant(s) not chosen ran unjudged — the tool adds them against \
+                 the filter"
+            ),
+            _ => String::new(),
+        };
         if self.k > 1 {
-            format!("a sample of 1/{} of {}{paced}", self.k, self.listed)
+            format!("a sample of 1/{} of {}{paced}{extras}", self.k, self.listed)
         } else {
-            format!("the whole of {}", self.listed)
+            format!("the whole of {}{extras}", self.listed)
         }
     }
 }
 
 /// What the line a script prints before its terminal one says it ran at:
 /// `{"sampled":k,"listed":n,"paced":s,"pace":m}`, `pace` the seconds a
-/// mutant took, when any was tried.
+/// mutant took, when any was tried — of the mutants judged alone, so that a
+/// tool running mutants the campaign did not choose does not slow the next
+/// budget's pace; and `extras`, how many such mutants ran, when any did:
+/// cargo-mutants 27.1.0 runs its `StructField` mutants whatever the filter
+/// says, and the Rust stack's script sets them aside (SPEC 4.4, gate 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Sampled {
     pub sampled: u32,
@@ -732,6 +749,8 @@ pub struct Sampled {
     pub paced: Option<u32>,
     #[serde(default)]
     pub pace: Option<u32>,
+    #[serde(default)]
+    pub extras: Option<u32>,
 }
 
 /// The line that says what a campaign ran at ([`Sampled`]): `Ok(None)` from
@@ -1494,7 +1513,9 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
         None => "tried: not said".to_string(),
     };
     let sample = match &campaign.chain.sample {
-        Some(sample) if sample.k > 1 => format!(", {}", sample.said()),
+        Some(sample) if sample.k > 1 || sample.extras.is_some_and(|n| n > 0) => {
+            format!(", {}", sample.said())
+        }
         _ => String::new(),
     };
     let earlier = &campaign.chain.earlier;
@@ -1510,6 +1531,20 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
     // campaigns' counts alone, and that is said, with the commits they were
     // measured on: a judgment at this `HEAD` that tried nothing here.
     let reached_none = campaign.stopped.is_none() && campaign.chain.ran == Some(0);
+    // Or it reached some, and its draw at the chain's fraction held none of
+    // them: the chain's sample holds none of this scope's mutants, which is
+    // a measurement too (ruled by the owner on 2026-12-07), judged alike.
+    let drew_none = campaign
+        .chain
+        .sample
+        .filter(|s| reached_none && s.listed > 0)
+        .map(|s| (s.k, s.listed));
+    let why_none = match drew_none {
+        Some((k, listed)) => {
+            format!(": its sample of 1/{k} held none of the {listed} mutant(s) it reached")
+        }
+        None => ": it reached no mutant".to_string(),
+    };
     let mut lines: Vec<String> = earlier
         .iter()
         .map(|link| format!("{} — {}", named(&link.scope, &link.head), own(link.tried)))
@@ -1518,11 +1553,7 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
         "{} — {}{}",
         named(&campaign.chain.scope, &campaign.head),
         own(campaign.chain.ran),
-        if reached_none {
-            ": it reached no mutant"
-        } else {
-            ""
-        }
+        if reached_none { why_none.as_str() } else { "" }
     ));
     let files = match &campaign.files {
         Some(files) => format!(" over {} file(s)", files.len()),
@@ -1535,7 +1566,7 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
             Some(sample) if sample.k > 1 => format!(", at the chain's fraction of 1/{}", sample.k),
             _ => String::new(),
         };
-        (fraction, carried_from(campaign))
+        (fraction, carried_from(campaign, drew_none.is_some()))
     } else {
         (sample, String::new())
     };
@@ -1550,8 +1581,9 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
 /// Whose counts a judgment carries when the last campaign of its chain
 /// reached no mutant ([`chain_said`]): the commits the reconstruction's files
 /// were measured on, in the chain's order — or the campaigns before it, when
-/// the files were not counted.
-fn carried_from(campaign: &Campaign) -> String {
+/// the files were not counted. `drew_none`: the last campaign reached
+/// mutants, and its draw at the chain's fraction held none of them.
+fn carried_from(campaign: &Campaign, drew_none: bool) -> String {
     let on: BTreeSet<&str> = campaign
         .files
         .iter()
@@ -1566,12 +1598,23 @@ fn carried_from(campaign: &Campaign) -> String {
         .map(|head| crate::text::one_line(short(head)))
         .collect();
     if heads.is_empty() {
-        ", carrying the counts of the campaigns before it, as the last one reached no mutant"
-            .to_string()
+        if drew_none {
+            ", carrying the counts of the campaigns before it, as the last one's sample held \
+             none of its mutants"
+                .to_string()
+        } else {
+            ", carrying the counts of the campaigns before it, as the last one reached no mutant"
+                .to_string()
+        }
     } else {
         format!(
-            ", carrying the counts measured at {}, as the last campaign reached no mutant",
-            heads.join(", ")
+            ", carrying the counts measured at {}, {}",
+            heads.join(", "),
+            if drew_none {
+                "as the last campaign's sample held none of its mutants"
+            } else {
+                "as the last campaign reached no mutant"
+            }
         )
     }
 }
@@ -2314,6 +2357,7 @@ fn record(
         k: s.sampled,
         listed: s.listed,
         paced: s.paced,
+        extras: s.extras.filter(|n| *n > 0),
     });
     let mut files = trusted_files(text, head, chain.handed.as_deref());
     let mut counted = tried(text);

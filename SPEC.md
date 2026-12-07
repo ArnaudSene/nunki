@@ -2562,20 +2562,40 @@ dernier lot. La première rouge arrête tout.
    survivants jamais vus. L'échantillon passe à l'outil en un seul `-F`,
    l'alternative des noms choisis, échappés là où la syntaxe des
    expressions de Rust les lirait, et il est vérifié avant de tourner :
-   `--list` avec ce filtre doit nommer exactement les mutants choisis.
+   `--list` avec ce filtre doit nommer chacun des mutants choisis, une fois.
    Mesuré sur 27.1.0 : des noms comme `replace <impl Spawner for
    ContainerSpawner>::alive -> io::Result<u8>` ou `vec![Box::leak(…)]`
-   reviennent exacts. Un listage qui échoue, un filtre qui ne prend pas ce
-   qui a été choisi, ou un échantillon vide quand la portée porte des
+   reviennent exacts. Mais 27.1.0 n'applique ni `-F`, ni `-E`, ni
+   `exclude_re` à ses mutants `StructField` (« delete field … from struct …
+   expression ») : il les liste et les exécute quoi que dise le filtre ;
+   `--file`, `--exclude` et `--in-diff` les tiennent (cargo-mutants#632,
+   corrigé après 27.1.0 par #634). Le script les reconnaît à leur `genre`, jamais à
+   leur nom. Ceux qui n'ont pas été choisis tournent, puis sont mis de côté :
+   ni jugés ni comptés, et le script dit combien ont tourné (`"extras":N`).
+   Une campagne par nom borne ce que l'outil ajoute aux fichiers de sa portée
+   et à ceux des mutants nommés. Un mutant ajouté d'un autre genre veut dire
+   que la campagne n'a rien mesuré.
+
+   Un listage qui échoue, un filtre qui ne prend pas ce qui a été choisi, ou
+   un échantillon tiré du budget qui sort vide quand la portée porte des
    mutants : la campagne n'a rien mesuré, et le dit — jamais de repli sur le
-   tout. Sans budget ni fraction, comme d'un `nunki` plus ancien, elle tourne
-   entière, sans liste.
+   tout. À la fraction que `nunki` passe (`NUNKI_MUTATION_SAMPLE`), le tirage
+   se fait modulo cette fraction, quel que soit le nombre de mutants. S'il
+   sort vide, l'échantillon de la chaîne ne contient aucun mutant de cette
+   portée : c'est une mesure, une campagne sans survivant (`tried` 0), et la
+   porte 7 juge la chaîne sur les comptes qu'elle reporte. Un mutant passé
+   par nom est pris même quand ce tirage le laisse de côté : il tourne et il
+   est jugé, jamais compté tué sans avoir tourné. Une contre-épreuve passe
+   les survivants de la campagne qu'elle continue, à sa fraction et par la
+   même clé : le tirage les tient de toute façon. Sans budget ni fraction,
+   comme d'un `nunki` plus ancien, la campagne tourne entière, sans liste.
 
    Le script dit, avant sa ligne de fin, sur quoi la campagne a tourné :
    `{"sampled":k,"listed":N,"paced":s,"pace":m}`. Sous le filtre, les comptes
-   de l'outil sont ceux de l'échantillon (mesuré sur 27.1.0), si bien que la
-   porte 7 juge l'échantillon comme un tout : le seuil au niveau `standard`,
-   une issue pour chaque survivant de l'échantillon au niveau `critical`.
+   sont ceux de l'échantillon, une fois mis de côté les mutants que l'outil
+   ajoute, si bien que la porte 7 juge l'échantillon comme un tout : le
+   seuil au niveau `standard`, une issue pour chaque survivant de
+   l'échantillon au niveau `critical`.
    `MUTANTS.json` garde la fraction de la campagne, et `mission status` la
    dit : « a sample of 1/3 of 48 ». **Une contre-épreuve tourne à la
    fraction de la campagne qu'elle continue**, même quand ses quelques

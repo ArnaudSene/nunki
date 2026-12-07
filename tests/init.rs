@@ -6515,7 +6515,10 @@ fn a_sample_that_cannot_be_trusted_is_a_campaign_that_measured_nothing() {
         }
         i += 1;
     }
-    let (said, why, status, calls) = sampled_campaign(&off, &[(nunki::mutants::SAMPLE_ENV, "2")]);
+    // Drawn from the budget — two mutants, one fits in 120 s at 60 s a
+    // mutant, so 1/2: an empty draw at a fraction nobody handed measured
+    // nothing.
+    let (said, why, status, calls) = sampled_campaign(&off, &[(nunki::mutants::BUDGET_ENV, "120")]);
     assert_eq!(status, Some(1), "{why}");
     assert!(!nunki::mutants::completed(&said), "{said}");
     assert!(
@@ -7186,12 +7189,19 @@ fn a_scope_that_reaches_no_mutant_under_a_budget_is_a_campaign_without_survivors
     }
 }
 
-/// A scope that does hold mutants, whose sample comes out empty, still
-/// measured nothing, and says so: the tool never runs, and no empty filter
-/// reaches it.
+/// A scope that holds mutants, whose draw comes out empty (SPEC 4.4, gate
+/// 7; ruled by the owner on 2026-12-07):
+/// - at a fraction nunki hands, the chain's sample holds none of this
+///   scope's mutants, and that is a measurement: the campaign says what it
+///   ran at — the fraction handed, and the mutants it listed — and ends
+///   `done` having tried nothing, with exit 0;
+/// - drawn from the budget, with no fraction handed, it is a budget too
+///   small, and it still measured nothing.
+///
+/// Either way the tool never runs, and no empty filter reaches it.
 #[cfg(unix)]
 #[test]
-fn a_scope_with_mutants_whose_sample_comes_out_empty_still_measured_nothing() {
+fn an_empty_draw_at_a_handed_fraction_is_a_campaign_without_survivors() {
     // Two mutants whose keys both hash off the fraction of 1/2.
     let mut off = Vec::new();
     let mut i = 0;
@@ -7203,11 +7213,33 @@ fn a_scope_with_mutants_whose_sample_comes_out_empty_still_measured_nothing() {
         i += 1;
     }
     let reached: Vec<&str> = off.iter().map(|m| m["name"].as_str().unwrap()).collect();
+
     let (said, why, status, calls) = named_campaign(
         &off,
         &reached,
         &["src/lib.rs"],
         &[(nunki::mutants::SAMPLE_ENV, "2")],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    assert_eq!(nunki::mutants::tried(&said), Some(0), "{said}");
+    assert_eq!(ran_at(&said), (Some(2), Some(2)), "{said}");
+    assert!(
+        said.contains("\"found\":0,\"missed\":0,\"by_file\":true"),
+        "{said}"
+    );
+    let listed: Vec<&str> = calls.lines().collect();
+    assert_eq!(listed.len(), 1, "listed, and nothing run: {listed:?}");
+    assert!(listed.iter().all(|c| !c.contains("-F")), "{listed:?}");
+
+    // The same draw, from a budget of 120 s at 60 s a mutant — one fits, so
+    // 1/2 — with no fraction handed: measured nothing, as before.
+    let (said, why, status, calls) = named_campaign(
+        &off,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::BUDGET_ENV, "120")],
     );
     assert_eq!(status, Some(1), "{why}");
     assert!(!nunki::mutants::completed(&said), "{said}");
@@ -7376,6 +7408,692 @@ fn a_budgeted_campaign_whose_diff_reaches_no_mutant_reads_an_empty_listing() {
         !why.contains("integer expression") && !why.contains("Illegal number"),
         "{why}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Mutants the tool adds against the filter (SPEC 4.4, gate 7: the sample and
+// the campaign by name). cargo-mutants 27.1.0 applies no `-F` to its
+// `StructField` mutants, sourcefrog/cargo-mutants#632.
+// ---------------------------------------------------------------------------
+
+/// A stand-in `cargo mutants` that keeps to its scope as [`CARGO_THAT_NAMES`]
+/// does — `--in-diff` reaches `$REACHED`, `--file` the files named, and the
+/// `-F` filters select within that scope — except for the mutants of the
+/// genre `$LEAKS` (`StructField` when unset, none when empty), which it lists
+/// **and runs** whatever the filters say, as 27.1.0 does. It writes its own
+/// `mutants.json` and `outcomes.json`, with each mutant's `genre` and the
+/// seconds it took (`took`, 1 by default); a mutant whose name holds
+/// "missed" survives, one whose name holds "timeout" times out, and one whose
+/// name holds "unviable" does not build. With `STUB_LIST_DROPS` set, a filter selects nothing
+/// but the leak. Every call is written to `$CALLS`, and the name of
+/// every mutant it runs to `$CALLS.ran`.
+#[cfg(unix)]
+const CARGO_THAT_LEAKS: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+out=""
+list=0
+diffed=0
+filters="$CALLS.filters"
+scope="$CALLS.scope"
+: > "$filters"
+: > "$scope"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out=$2; shift ;;
+    -F) printf '%s\n' "$2" >> "$filters"; shift ;;
+    --file) printf '%s\n' "$2" >> "$scope"; shift ;;
+    --in-diff) diffed=1; shift ;;
+    --list) list=1 ;;
+  esac
+  shift
+done
+files=$(jq -R -s -c 'split("\n") | map(select(. != ""))' < "$scope")
+res=$(jq -R -s -c 'split("\n") | map(select(. != ""))' < "$filters")
+sel=$(jq -c --argjson files "$files" --argjson res "$res" --argjson diffed "$diffed" \
+  --argjson reached "${REACHED:-[]}" --arg leaks "${LEAKS-StructField}" \
+  --arg drops "${STUB_LIST_DROPS:-}" '
+  [ .[]
+    | .name as $n
+    | select(if $diffed == 1 then any($reached[]; . == $n)
+             elif ($files | length) > 0 then (.file as $f | any($files[]; . == $f))
+             else true end)
+    | select(($res | length) == 0 or .genre == $leaks
+             or ($drops == "" and any($res[]; . as $re | $n | test($re)))) ]' "$LISTING")
+if [ "$diffed" = 1 ] && [ "$(printf '%s' "$sel" | jq 'length')" = 0 ]; then
+  echo ' INFO No mutants to filter' >&2
+  exit 0
+fi
+if [ "$list" = 1 ]; then
+  printf '%s\n' "$sel" | jq -c 'map(del(.took))'
+  exit 0
+fi
+mkdir -p "$out/mutants.out"
+printf '%s' "$sel" | jq -r '.[].name' >> "$CALLS.ran"
+printf '%s' "$sel" | jq 'map(del(.took))' > "$out/mutants.out/mutants.json"
+printf '%s' "$sel" | jq '
+  def summary:
+    if (.name | test("missed")) then "MissedMutant"
+    elif (.name | test("timeout")) then "Timeout"
+    elif (.name | test("unviable")) then "Unviable"
+    else "CaughtMutant" end;
+  def n(s): [.[] | select(summary == s)] | length;
+  {
+    outcomes: ([{scenario: "Baseline", summary: "Success", phase_results: [{duration: 500}]}]
+      + map({scenario: {Mutant: del(.took)}, summary: summary,
+             phase_results: [{duration: (.took // 1)}]})),
+    total_mutants: length,
+    missed: n("MissedMutant"),
+    caught: n("CaughtMutant"),
+    timeout: n("Timeout"),
+    unviable: n("Unviable"),
+    success: 0
+  }' > "$out/mutants.out/outcomes.json"
+if [ -n "${STUB_EMPTY_OUTCOMES:-}" ]; then
+  : > "$out/mutants.out/outcomes.json"
+fi
+if printf '%s' "$sel" | jq -e 'any(.[]; .name | test("missed"))' > /dev/null; then
+  exit 2
+fi
+exit 0
+"#;
+
+/// A mutant as `--list --json` gives it, of `genre`.
+#[cfg(unix)]
+fn of_genre(file: &str, line: u32, description: &str, genre: &str) -> serde_json::Value {
+    let mut mutant = listed(file, line, description);
+    mutant["genre"] = serde_json::json!(genre);
+    mutant
+}
+
+/// A `StructField` mutant, as 27.1.0 names one.
+#[cfg(unix)]
+fn struct_field(file: &str, line: u32, description: &str) -> serde_json::Value {
+    of_genre(file, line, description, "StructField")
+}
+
+/// [`of_genre`], taking `took` seconds to run.
+#[cfg(unix)]
+fn taking(mut mutant: serde_json::Value, took: u32) -> serde_json::Value {
+    mutant["took"] = serde_json::json!(took);
+    mutant
+}
+
+/// The description of a `StructField` mutant in `file` whose key the sample
+/// of 1/`k` chooses, or does not, as `chosen` says: "delete field f<i> from
+/// struct P expression in origin", the first `i` that does, with `suffix`.
+#[cfg(unix)]
+fn struct_field_description(file: &str, k: u64, chosen: bool, suffix: &str) -> String {
+    (0..1000)
+        .map(|i| format!("delete field f{i} from struct P expression in origin{suffix}"))
+        .find(|d| key_hash(file, d).is_multiple_of(k) == chosen)
+        .expect("some field's key falls each way")
+}
+
+/// What a campaign handed `paths`, from the branch [`forked_tree`] makes and
+/// with its fork point, said against [`CARGO_THAT_LEAKS`]: its stdout, its
+/// stderr, its status, every call it made to the tool, and the names of the
+/// mutants the tool ran.
+#[cfg(unix)]
+fn leaky_campaign(
+    listing: &[serde_json::Value],
+    reached: &[&str],
+    paths: &[&str],
+    env: &[(&str, &str)],
+) -> (String, String, Option<i32>, String, Vec<String>) {
+    let (dir, root, nunki) = fresh();
+    init(&root, &nunki, &["rust".to_string()]).unwrap();
+    let script = home(&root).join("stacks/rust/mutation.sh");
+    let (tree, base) = forked_tree(&root);
+    let file = dir.path().join("listing.json");
+    std::fs::write(&file, serde_json::to_string(listing).unwrap()).unwrap();
+    let calls = dir.path().join("calls");
+    let path = stubs(&dir.path().join("stub-bin"), &[("cargo", CARGO_THAT_LEAKS)]);
+    let out = sh()
+        .arg(&script)
+        .arg("abc123")
+        .args(paths)
+        .env("PATH", path)
+        .env("LISTING", &file)
+        .env("CALLS", &calls)
+        .env("REACHED", serde_json::to_string(reached).unwrap())
+        .env(nunki::mutants::BASE_ENV, &base)
+        .envs(env.iter().copied())
+        .current_dir(&tree)
+        .output()
+        .expect("sh runs the campaign");
+    let ran = std::fs::read_to_string(dir.path().join("calls.ran"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+        std::fs::read_to_string(&calls).unwrap_or_default(),
+        ran,
+    )
+}
+
+/// The terminal line's tallies: `tried`, `found` and `missed`.
+#[cfg(unix)]
+fn tallies(said: &str) -> (u64, u64, u64) {
+    let line: serde_json::Value = serde_json::from_str(
+        said.lines()
+            .rfind(|l| l.contains("\"campaign\""))
+            .expect("a terminal line"),
+    )
+    .unwrap();
+    (
+        line["tried"].as_u64().unwrap(),
+        line["found"].as_u64().unwrap(),
+        line["missed"].as_u64().unwrap(),
+    )
+}
+
+/// Each file's counts, as `(file, tried, found)`.
+#[cfg(unix)]
+fn counts_by_file(said: &str) -> Vec<(String, u64, u64)> {
+    said.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|v| {
+            Some((
+                v.get("measured")?.as_str()?.to_string(),
+                v["tried"].as_u64()?,
+                v["found"].as_u64()?,
+            ))
+        })
+        .collect()
+}
+
+/// The line that says what the campaign ran at.
+#[cfg(unix)]
+fn said_ran_at(said: &str) -> serde_json::Value {
+    serde_json::from_str(
+        said.lines()
+            .find(|l| l.contains("\"sampled\""))
+            .expect("the campaign says what it ran at"),
+    )
+    .unwrap()
+}
+
+/// The recheck that blocked `followup-fixes`, in small: handed names, with
+/// `StructField` mutants in the crate outside them — in a file of the
+/// campaign and in a file outside it. The tool adds those of the campaign's
+/// files against the filter, and they run; they are neither printed nor
+/// counted, nor in the pace, and the line that says what the campaign ran at
+/// says how many ran. The one in a file outside the campaign's never runs:
+/// the run is bounded by a `--file` for the file its diff reaches and the
+/// file of the mutants handed by name.
+#[cfg(unix)]
+#[test]
+fn a_campaign_handed_names_judges_them_alone_and_runs_no_extra_outside_its_files() {
+    let named = "src/named.rs:4:5: replace > with == in keep";
+    let missed = "src/named.rs:5:5: replace > with < in keep, missed";
+    let own = "src/lib.rs:3:5: replace + with - in other";
+    let listing = vec![
+        taking(
+            of_genre(
+                "src/named.rs",
+                4,
+                "replace > with == in keep",
+                "BinaryOperator",
+            ),
+            2,
+        ),
+        taking(
+            of_genre(
+                "src/named.rs",
+                5,
+                "replace > with < in keep, missed",
+                "BinaryOperator",
+            ),
+            2,
+        ),
+        taking(
+            of_genre(
+                "src/lib.rs",
+                3,
+                "replace + with - in other",
+                "BinaryOperator",
+            ),
+            2,
+        ),
+        taking(
+            struct_field(
+                "src/named.rs",
+                9,
+                "delete field x from struct P expression in origin, missed",
+            ),
+            100,
+        ),
+        taking(
+            struct_field(
+                "src/lib.rs",
+                12,
+                "delete field y from struct Q expression in make, missed",
+            ),
+            100,
+        ),
+        struct_field(
+            "src/named.rs",
+            10,
+            "delete field t from struct P expression in origin, timeout",
+        ),
+        struct_field(
+            "src/named.rs",
+            11,
+            "delete field u from struct P expression in origin, unviable",
+        ),
+        taking(
+            struct_field(
+                "src/far.rs",
+                7,
+                "delete field z from struct R expression in far, missed",
+            ),
+            100,
+        ),
+    ];
+    let names = serde_json::to_string(&[named, missed]).unwrap();
+    let (said, why, status, calls, ran) = leaky_campaign(
+        &listing,
+        &[own],
+        &["src/lib.rs"],
+        &[(nunki::mutants::NAMES_ENV, names.as_str())],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    one_filter_each(&calls);
+    assert_eq!(
+        survivors_of(&said),
+        std::collections::BTreeSet::from([missed.to_string()]),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (3, 3, 1), "{said}");
+    let mut counts = counts_by_file(&said);
+    counts.sort();
+    assert_eq!(
+        counts,
+        vec![
+            ("src/lib.rs".to_string(), 1, 1),
+            ("src/named.rs".to_string(), 2, 2)
+        ],
+        "{said}"
+    );
+    let line = said_ran_at(&said);
+    assert_eq!(line["listed"].as_u64(), Some(3), "{said}");
+    assert_eq!(line["extras"].as_u64(), Some(4), "{said}");
+    assert_eq!(line["pace"].as_u64(), Some(2), "{said}");
+    assert!(
+        !ran.iter().any(|r| r.starts_with("src/far.rs")),
+        "a StructField mutant outside the campaign's files ran: {ran:?}"
+    );
+    assert_eq!(ran.len(), 7, "{ran:?}");
+    let run = calls.lines().last().unwrap();
+    assert!(
+        run.contains("--file src/lib.rs") && run.contains("--file src/named.rs"),
+        "{run}"
+    );
+    // And nunki reads the line: the extras are on the campaign's record.
+    let sampled = nunki::mutants::sampled(&said).unwrap().unwrap();
+    assert_eq!((sampled.extras, sampled.pace), (Some(4), Some(2)));
+}
+
+/// A sampled campaign whose diff reaches a `StructField` mutant the sample
+/// did not choose: the tool lists it under the sample's filter, the check
+/// lets it through for its genre alone, it runs — it would survive — and the
+/// campaign judges the sample alone.
+#[cfg(unix)]
+#[test]
+fn a_sampled_campaign_whose_diff_reaches_an_unchosen_struct_field_judges_the_sample_alone() {
+    let unchosen = struct_field_description("src/lib.rs", 2, false, ", missed");
+    let mut listing: Vec<serde_json::Value> = (0..8)
+        .map(|i| {
+            let description = if i % 3 == 0 {
+                format!("replace + with - in f{i}, missed")
+            } else {
+                format!("replace + with - in f{i}")
+            };
+            of_genre("src/lib.rs", 3 + i, &description, "BinaryOperator")
+        })
+        .collect();
+    listing.push(struct_field("src/lib.rs", 20, &unchosen));
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let reached: Vec<&str> = names.iter().map(String::as_str).collect();
+    let chosen: std::collections::BTreeSet<String> = listing
+        .iter()
+        .filter(|m| {
+            let name = m["name"].as_str().unwrap();
+            let description = name.splitn(4, ':').nth(3).unwrap().trim_start();
+            key_hash(m["file"].as_str().unwrap(), description).is_multiple_of(2)
+        })
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!chosen.is_empty() && chosen.len() < 8, "{chosen:?}");
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::SAMPLE_ENV, "2")],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    let unchosen_name = format!("src/lib.rs:20:5: {unchosen}");
+    assert!(ran.contains(&unchosen_name), "{ran:?}");
+    let survivors = survivors_of(&said);
+    assert!(survivors.is_subset(&chosen), "{said}");
+    let expected_missed = chosen.iter().filter(|c| c.contains("missed")).count();
+    assert_eq!(survivors.len(), expected_missed, "{said}");
+    let n = chosen.len() as u64;
+    assert_eq!(tallies(&said), (n, n, expected_missed as u64), "{said}");
+    assert_eq!(
+        counts_by_file(&said),
+        vec![("src/lib.rs".to_string(), n, n)]
+    );
+    let line = said_ran_at(&said);
+    assert_eq!(
+        (line["sampled"].as_u64(), line["listed"].as_u64()),
+        (Some(2), Some(9))
+    );
+    assert_eq!(line["extras"].as_u64(), Some(1), "{said}");
+}
+
+/// A `StructField` mutant is drawn like any other, by the same hash: one the
+/// sample chooses is run, and, surviving, printed and counted — not set
+/// aside for its genre.
+#[cfg(unix)]
+#[test]
+fn a_struct_field_mutant_the_sample_chooses_is_printed_and_counted() {
+    let description = struct_field_description("src/lib.rs", 2, true, ", missed");
+    let other = struct_field_description("src/lib.rs", 2, false, "");
+    let listing = vec![
+        struct_field("src/lib.rs", 20, &description),
+        struct_field("src/lib.rs", 21, &other),
+    ];
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let reached: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (said, why, status, _calls, _ran) = leaky_campaign(
+        &listing,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::SAMPLE_ENV, "2")],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(
+        survivors_of(&said),
+        std::collections::BTreeSet::from([names[0].clone()]),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (1, 1, 1), "{said}");
+    assert_eq!(said_ran_at(&said)["extras"].as_u64(), Some(1), "{said}");
+}
+
+/// A `StructField` mutant handed by name runs, and, surviving, is printed
+/// and counted: it is set aside only when it was not chosen.
+#[cfg(unix)]
+#[test]
+fn a_struct_field_mutant_handed_by_name_is_printed_and_counted() {
+    let named = "src/lib.rs:9:5: delete field x from struct P expression in origin, missed";
+    let listing = vec![
+        struct_field(
+            "src/lib.rs",
+            9,
+            "delete field x from struct P expression in origin, missed",
+        ),
+        struct_field(
+            "src/lib.rs",
+            10,
+            "delete field y from struct P expression in origin, missed",
+        ),
+        of_genre(
+            "src/lib.rs",
+            3,
+            "replace + with - in other",
+            "BinaryOperator",
+        ),
+    ];
+    let names = serde_json::to_string(&[named]).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &[],
+        &[(nunki::mutants::NAMES_ENV, names.as_str())],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert!(ran.iter().any(|r| r == named), "{ran:?}");
+    assert_eq!(
+        survivors_of(&said),
+        std::collections::BTreeSet::from([named.to_string()]),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (1, 1, 1), "{said}");
+    let line = said_ran_at(&said);
+    assert_eq!(line["listed"].as_u64(), Some(1), "{said}");
+    assert_eq!(line["extras"].as_u64(), Some(1), "{said}");
+}
+
+/// A campaign with no filter judges every mutant its scope reaches: a
+/// surviving `StructField` mutant its diff reaches is reported, as before.
+#[cfg(unix)]
+#[test]
+fn a_full_campaign_reports_a_surviving_struct_field_mutant_its_diff_reaches() {
+    let name = "src/lib.rs:9:5: delete field x from struct P expression in origin, missed";
+    let listing = vec![
+        struct_field(
+            "src/lib.rs",
+            9,
+            "delete field x from struct P expression in origin, missed",
+        ),
+        of_genre(
+            "src/lib.rs",
+            3,
+            "replace + with - in other",
+            "BinaryOperator",
+        ),
+    ];
+    let reached = [name, "src/lib.rs:3:5: replace + with - in other"];
+    let (said, why, status, calls, _ran) = leaky_campaign(&listing, &reached, &["src/lib.rs"], &[]);
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(
+        survivors_of(&said),
+        std::collections::BTreeSet::from([name.to_string()]),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (2, 2, 1), "{said}");
+    assert!(!said.contains("\"sampled\""), "{said}");
+    assert!(!calls.contains(" -F "), "{calls}");
+}
+
+/// The tool is known to add one genre against a filter. One that adds a
+/// mutant of any other genre read the filter otherwise, and the campaign
+/// measured nothing — under a sample, and handed names.
+#[cfg(unix)]
+#[test]
+fn a_tool_that_adds_a_mutant_of_another_genre_against_the_filter_measured_nothing() {
+    let listing: Vec<serde_json::Value> = (0..6)
+        .map(|i| {
+            let genre = if i == 5 { "FnValue" } else { "BinaryOperator" };
+            of_genre(
+                "src/lib.rs",
+                3 + i,
+                &format!("replace + with - in f{i}"),
+                genre,
+            )
+        })
+        .collect();
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let reached: Vec<&str> = names.iter().map(String::as_str).collect();
+    // The `FnValue` mutant is not chosen by the sample — if it were, it would
+    // not be an extra — so the fake leaks it past a filter that left it out.
+    let description = names[5].splitn(4, ':').nth(3).unwrap().trim_start();
+    let k = if key_hash("src/lib.rs", description).is_multiple_of(2) {
+        "3"
+    } else {
+        "2"
+    };
+    assert!(
+        !key_hash("src/lib.rs", description).is_multiple_of(k.parse().unwrap()),
+        "pick another description"
+    );
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::SAMPLE_ENV, k), ("LEAKS", "FnValue")],
+    );
+    assert_eq!(status, Some(1), "{why}");
+    assert!(!nunki::mutants::completed(&said), "{said}");
+    assert!(
+        why.contains("did not select the") && why.contains("of a genre other than StructField"),
+        "{why}"
+    );
+    assert!(ran.is_empty(), "{ran:?}");
+
+    let handed = serde_json::to_string(&[&names[0]]).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &[],
+        &[
+            (nunki::mutants::NAMES_ENV, handed.as_str()),
+            ("LEAKS", "FnValue"),
+        ],
+    );
+    assert_eq!(status, Some(1), "{why}");
+    assert!(!nunki::mutants::completed(&said), "{said}");
+    assert!(
+        why.contains("listed under the filter of the 1 name(s) it was handed")
+            && why.contains("a genre other than StructField"),
+        "{why}"
+    );
+    assert!(ran.is_empty(), "{ran:?}");
+}
+
+/// A chosen mutant the check's listing does not name still makes the
+/// campaign measure nothing, whatever the tool adds beside it: the leak is
+/// tolerated as an extra, never in place of a mutant chosen.
+#[cfg(unix)]
+#[test]
+fn a_chosen_mutant_the_filter_does_not_list_still_measured_nothing() {
+    let listing: Vec<serde_json::Value> = (0..4)
+        .map(|i| {
+            of_genre(
+                "src/lib.rs",
+                3 + i,
+                &format!("replace + with - in f{i}"),
+                "BinaryOperator",
+            )
+        })
+        .chain([struct_field(
+            "src/lib.rs",
+            9,
+            "delete field x from struct P expression in origin",
+        )])
+        .collect();
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let reached: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::SAMPLE_ENV, "2"), ("STUB_LIST_DROPS", "1")],
+    );
+    assert_eq!(status, Some(1), "{why}");
+    assert!(!nunki::mutants::completed(&said), "{said}");
+    assert!(
+        why.contains("did not select the") && why.contains("a mutant chosen is not listed"),
+        "{why}"
+    );
+    assert!(ran.is_empty(), "{ran:?}");
+}
+/// With a tool that applies the filter to every genre — #634's behaviour —
+/// the script runs as it did before the workaround: no `--file` bounds a
+/// campaign handed names, nothing is set aside, no `extras` is said, and
+/// what it prints is what the leaking tool's campaign prints once the extras
+/// are set aside, but for the `extras` it says.
+#[cfg(unix)]
+#[test]
+fn a_tool_that_filters_every_genre_runs_the_campaign_as_before() {
+    let named = "src/named.rs:4:5: replace > with == in keep, missed";
+    let listing = vec![
+        of_genre(
+            "src/named.rs",
+            4,
+            "replace > with == in keep, missed",
+            "BinaryOperator",
+        ),
+        of_genre(
+            "src/lib.rs",
+            3,
+            "replace + with - in other",
+            "BinaryOperator",
+        ),
+        struct_field(
+            "src/named.rs",
+            9,
+            "delete field x from struct P expression in origin, missed",
+        ),
+        struct_field(
+            "src/far.rs",
+            7,
+            "delete field z from struct R expression in far, missed",
+        ),
+    ];
+    let own = "src/lib.rs:3:5: replace + with - in other";
+    let names = serde_json::to_string(&[named]).unwrap();
+    let env = |leaks: &'static str| {
+        vec![
+            (nunki::mutants::NAMES_ENV, names.clone()),
+            ("LEAKS", leaks.to_string()),
+        ]
+    };
+    let run = |leaks: &'static str| {
+        let env = env(leaks);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        leaky_campaign(&listing, &[own], &["src/lib.rs"], &env)
+    };
+    let (filtered, why, status, calls, ran) = run("");
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&filtered), "{filtered}\n{why}");
+    assert!(!filtered.contains("extras"), "{filtered}");
+    assert!(!calls.contains("--file"), "{calls}");
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(!why.contains("did not choose"), "{why}");
+
+    let (leaked, why, status, _calls, ran) = run("StructField");
+    assert_eq!(status, Some(0), "{why}");
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    let lines = |said: &str| -> Vec<serde_json::Value> {
+        said.lines()
+            .map(|l| match serde_json::from_str::<serde_json::Value>(l) {
+                Ok(mut v) => {
+                    if v.get("sampled").is_some() {
+                        v.as_object_mut().unwrap().remove("extras");
+                    }
+                    v
+                }
+                Err(_) => serde_json::Value::String(l.to_string()),
+            })
+            .collect()
+    };
+    assert_eq!(lines(&leaked), lines(&filtered));
 }
 
 /// The tar version the step tests below pin.
@@ -8006,4 +8724,141 @@ fn the_next_image_fetches_the_pinned_tar_and_refuses_one_whose_checksum_differs(
         );
         assert_eq!(npm_version(&dist.join("node_modules/tar")), "7.5.22");
     }
+}
+
+/// A campaign run under a filter whose outcomes cannot be read for the
+/// mutants it chose — here, an `outcomes.json` the tool left empty — measured
+/// nothing, and says it could not tell the mutants chosen from the others,
+/// rather than reading an empty count as none added.
+#[cfg(unix)]
+#[test]
+fn a_filtered_campaign_whose_outcomes_cannot_be_read_measured_nothing() {
+    let name = "src/lib.rs:3:5: replace + with - in other";
+    let listing = vec![of_genre(
+        "src/lib.rs",
+        3,
+        "replace + with - in other",
+        "BinaryOperator",
+    )];
+    let names = serde_json::to_string(&[name]).unwrap();
+    let (said, why, status, _calls, _ran) = leaky_campaign(
+        &listing,
+        &[],
+        &[],
+        &[
+            (nunki::mutants::NAMES_ENV, names.as_str()),
+            ("STUB_EMPTY_OUTCOMES", "1"),
+        ],
+    );
+    assert_eq!(status, Some(1), "{why}");
+    assert!(!nunki::mutants::completed(&said), "{said}");
+    assert!(
+        why.contains("cannot tell the mutants this campaign chose from the others"),
+        "{why}"
+    );
+}
+
+/// `count` descriptions of mutants of `file`, "replace f<i> -> u8 with 1,
+/// missed", whose key the sample of 1/`k` chooses, or does not.
+#[cfg(unix)]
+fn drawn_at(file: &str, k: u64, chosen: bool, count: usize) -> Vec<String> {
+    (0..10_000)
+        .map(|i| format!("replace f{i} -> u8 with 1, missed"))
+        .filter(|d| key_hash(file, d).is_multiple_of(k) == chosen)
+        .take(count)
+        .collect()
+}
+
+/// The recheck that blocked `followup-fixes`, after the leak: three
+/// survivors drawn at 1/8, handed by name with the chain's fraction of 1/8
+/// over paths that reach no mutant. The scope lists 3 mutants, fewer than
+/// 8, and the draw is still modulo 8: all three are chosen, run and judged,
+/// and the campaign says it ran at 1/8 — the fraction its chain's record
+/// requires (SPEC 4.4: a recheck runs at the fraction of the campaign it
+/// continues). Lowered to 1/3, as it was, the draw held none of them.
+#[cfg(unix)]
+#[test]
+fn survivors_drawn_at_one_in_eight_are_rechecked_at_one_in_eight_though_fewer_than_eight() {
+    let descriptions = drawn_at("src/lib.rs", 8, true, 3);
+    // At least one of them is off a draw modulo 3: what made the lowered
+    // fraction lose it.
+    assert!(
+        descriptions
+            .iter()
+            .any(|d| !key_hash("src/lib.rs", d).is_multiple_of(3)),
+        "{descriptions:?}"
+    );
+    let listing: Vec<serde_json::Value> = descriptions
+        .iter()
+        .enumerate()
+        .map(|(i, d)| of_genre("src/lib.rs", 3 + i as u32, d, "FnValue"))
+        .collect();
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let json = serde_json::to_string(&names).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &["tests/engine.rs"],
+        &[
+            (nunki::mutants::NAMES_ENV, json.as_str()),
+            (nunki::mutants::SAMPLE_ENV, "8"),
+        ],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    let line = said_ran_at(&said);
+    assert_eq!(
+        (line["sampled"].as_u64(), line["listed"].as_u64()),
+        (Some(8), Some(3)),
+        "{said}"
+    );
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    assert_eq!(
+        survivors_of(&said),
+        names.iter().cloned().collect(),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (3, 3, 3), "{said}");
+}
+
+/// A mutant handed by name that the draw at a handed fraction leaves out is
+/// chosen anyway: it is run and judged, and, surviving, printed and
+/// counted — never left out to read as one the recheck killed.
+#[cfg(unix)]
+#[test]
+fn a_name_the_draw_at_a_handed_fraction_leaves_out_is_still_run_and_judged() {
+    let drawn = drawn_at("src/lib.rs", 8, true, 1);
+    let left = drawn_at("src/lib.rs", 8, false, 1);
+    let listing = vec![
+        of_genre("src/lib.rs", 3, &drawn[0], "FnValue"),
+        of_genre("src/lib.rs", 4, &left[0], "FnValue"),
+    ];
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let json = serde_json::to_string(&names).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &[],
+        &[
+            (nunki::mutants::NAMES_ENV, json.as_str()),
+            (nunki::mutants::SAMPLE_ENV, "8"),
+        ],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert!(ran.contains(&names[1]), "{ran:?}");
+    assert_eq!(
+        survivors_of(&said),
+        names.iter().cloned().collect(),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (2, 2, 2), "{said}");
+    assert_eq!(said_ran_at(&said)["sampled"].as_u64(), Some(8), "{said}");
 }
