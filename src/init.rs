@@ -1536,9 +1536,11 @@ fi
 # and `vec![Box::leak(Box::new(Default::default()))]` come back exactly,
 # and the tool's own tallies and `mutants.json` then count the sample alone
 # — but for the `StructField` mutants 27.1.0 adds against any filter, which
-# are set aside once it is done (see "set aside" below). A listing that fails, a filter that does not select what was chosen, or a
-# sample that came out empty while the scope holds mutants measured
-# nothing, and says so: never a fallback to the whole. Given no budget and
+# are set aside once it is done (see "set aside" below). A listing that
+# fails, a filter that does not select what was chosen, or a sample drawn
+# from the budget that came out empty while the scope holds mutants
+# measured nothing, and says so: never a fallback to the whole. At a handed
+# fraction, an empty draw is a measurement (see below). Given no budget and
 # no fraction, as by an older `nunki`, the campaign runs whole, unlisted.
 budget="${NUNKI_MUTATION_BUDGET:-}"
 pace="${NUNKI_MUTATION_PACE:-}"
@@ -1595,9 +1597,21 @@ if [ -n "$names" ] || [ -n "$budget" ] || [ -n "$fixed" ]; then
     printf '{"campaign":"done","tried":0,"found":0,"missed":0,"by_file":true}\n'
     exit 0
   fi
-  if [ "$n" -gt 0 ] && [ "$k" -gt "$n" ]; then
-    k=$n
-  fi
+  # The fraction is never lowered to the number of mutants listed. Handed
+  # (`NUNKI_MUTATION_SAMPLE`), it is the chain's, and the draw is modulo it
+  # whatever the scope holds (SPEC 4.4: a recheck runs at the fraction of
+  # the campaign it continues, and a hash never redistributes a sample
+  # between a campaign and its recheck). Lowered to n, three survivors
+  # drawn at 1/8 were drawn again at 1/3, none of them was chosen, and the
+  # recheck measured nothing — and a draw that held some said 1/3, a
+  # fraction the chain's record refuses. Computed from the budget, it needs
+  # no bound: k = ceil(n / fit) with fit at least 1 is at most n.
+  #
+  # A mutant handed by name is chosen at a handed fraction even when the
+  # draw leaves it out, so that it is run and judged, and never reads as
+  # killed: a recheck hands the survivors of the campaign it continues, at
+  # its fraction and by the same key, so the draw holds them anyway, and
+  # this only guards a name the draw would drop.
   # shellcheck disable=SC2016
   sampled='
     def key:
@@ -1608,13 +1622,29 @@ if [ -n "$names" ] || [ -n "$budget" ] || [ -n "$fixed" ]; then
          end) as $description
       | [.file, $description] | tojson;
     def hash: explode | reduce .[] as $c (5381; (. * 33 + $c) % 1000003);
-    [.[] | select((key | hash) % $k == 0) | .name] | sort'
+    [ .[]
+      | select(((key | hash) % $k == 0) or (.name as $n | any($kept[]; . == $n)))
+      | .name ] | sort'
+  kept="[]"
+  if [ -n "$fixed" ] && [ -n "$names" ]; then
+    kept="$names"
+  fi
   if [ "$k" -gt 1 ] || [ -n "$names" ]; then
-    if ! chosen=$(jq -c --argjson k "$k" "$sampled" "$listed") \
+    if ! chosen=$(jq -c --argjson k "$k" --argjson kept "$kept" "$sampled" "$listed") \
       || ! m=$(printf '%s' "$chosen" | jq 'length') \
       || ! re=$(printf '%s' "$chosen" | jq -r "$alternation"); then
       echo "nunki: cannot choose this campaign's sample, so it measured nothing" >&2
       exit 1
+    fi
+    # A draw at a handed fraction that holds none of the scope's mutants is
+    # a measurement: the chain's sample holds none of them, and gate 7
+    # judges the chain on the counts it carries, as for a scope that
+    # reaches no mutant (ruled by the owner on 2026-12-07). Drawn from the
+    # budget, an empty sample is a budget too small, and measured nothing.
+    if [ "$m" -eq 0 ] && [ -n "$fixed" ]; then
+      printf '{"sampled":%s,"listed":%s,"paced":%s}\n' "$k" "$n" "$pace"
+      printf '{"campaign":"done","tried":0,"found":0,"missed":0,"by_file":true}\n'
+      exit 0
     fi
     if [ "$m" -eq 0 ]; then
       echo "nunki: a sample of 1/$k of the $n mutants this campaign reaches holds none of them, so it measured nothing: a budget of $budget s at $pace s a mutant is too small for them; raise mutation_minutes" >&2

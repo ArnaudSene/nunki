@@ -6515,7 +6515,10 @@ fn a_sample_that_cannot_be_trusted_is_a_campaign_that_measured_nothing() {
         }
         i += 1;
     }
-    let (said, why, status, calls) = sampled_campaign(&off, &[(nunki::mutants::SAMPLE_ENV, "2")]);
+    // Drawn from the budget — two mutants, one fits in 120 s at 60 s a
+    // mutant, so 1/2: an empty draw at a fraction nobody handed measured
+    // nothing.
+    let (said, why, status, calls) = sampled_campaign(&off, &[(nunki::mutants::BUDGET_ENV, "120")]);
     assert_eq!(status, Some(1), "{why}");
     assert!(!nunki::mutants::completed(&said), "{said}");
     assert!(
@@ -7186,12 +7189,19 @@ fn a_scope_that_reaches_no_mutant_under_a_budget_is_a_campaign_without_survivors
     }
 }
 
-/// A scope that does hold mutants, whose sample comes out empty, still
-/// measured nothing, and says so: the tool never runs, and no empty filter
-/// reaches it.
+/// A scope that holds mutants, whose draw comes out empty (SPEC 4.4, gate
+/// 7; ruled by the owner on 2026-12-07):
+/// - at a fraction nunki hands, the chain's sample holds none of this
+///   scope's mutants, and that is a measurement: the campaign says what it
+///   ran at — the fraction handed, and the mutants it listed — and ends
+///   `done` having tried nothing, with exit 0;
+/// - drawn from the budget, with no fraction handed, it is a budget too
+///   small, and it still measured nothing.
+///
+/// Either way the tool never runs, and no empty filter reaches it.
 #[cfg(unix)]
 #[test]
-fn a_scope_with_mutants_whose_sample_comes_out_empty_still_measured_nothing() {
+fn an_empty_draw_at_a_handed_fraction_is_a_campaign_without_survivors() {
     // Two mutants whose keys both hash off the fraction of 1/2.
     let mut off = Vec::new();
     let mut i = 0;
@@ -7203,11 +7213,33 @@ fn a_scope_with_mutants_whose_sample_comes_out_empty_still_measured_nothing() {
         i += 1;
     }
     let reached: Vec<&str> = off.iter().map(|m| m["name"].as_str().unwrap()).collect();
+
     let (said, why, status, calls) = named_campaign(
         &off,
         &reached,
         &["src/lib.rs"],
         &[(nunki::mutants::SAMPLE_ENV, "2")],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    assert_eq!(nunki::mutants::tried(&said), Some(0), "{said}");
+    assert_eq!(ran_at(&said), (Some(2), Some(2)), "{said}");
+    assert!(
+        said.contains("\"found\":0,\"missed\":0,\"by_file\":true"),
+        "{said}"
+    );
+    let listed: Vec<&str> = calls.lines().collect();
+    assert_eq!(listed.len(), 1, "listed, and nothing run: {listed:?}");
+    assert!(listed.iter().all(|c| !c.contains("-F")), "{listed:?}");
+
+    // The same draw, from a budget of 120 s at 60 s a mutant — one fits, so
+    // 1/2 — with no fraction handed: measured nothing, as before.
+    let (said, why, status, calls) = named_campaign(
+        &off,
+        &reached,
+        &["src/lib.rs"],
+        &[(nunki::mutants::BUDGET_ENV, "120")],
     );
     assert_eq!(status, Some(1), "{why}");
     assert!(!nunki::mutants::completed(&said), "{said}");
@@ -8724,4 +8756,109 @@ fn a_filtered_campaign_whose_outcomes_cannot_be_read_measured_nothing() {
         why.contains("cannot tell the mutants this campaign chose from the others"),
         "{why}"
     );
+}
+
+/// `count` descriptions of mutants of `file`, "replace f<i> -> u8 with 1,
+/// missed", whose key the sample of 1/`k` chooses, or does not.
+#[cfg(unix)]
+fn drawn_at(file: &str, k: u64, chosen: bool, count: usize) -> Vec<String> {
+    (0..10_000)
+        .map(|i| format!("replace f{i} -> u8 with 1, missed"))
+        .filter(|d| key_hash(file, d).is_multiple_of(k) == chosen)
+        .take(count)
+        .collect()
+}
+
+/// The recheck that blocked `followup-fixes`, after the leak: three
+/// survivors drawn at 1/8, handed by name with the chain's fraction of 1/8
+/// over paths that reach no mutant. The scope lists 3 mutants, fewer than
+/// 8, and the draw is still modulo 8: all three are chosen, run and judged,
+/// and the campaign says it ran at 1/8 — the fraction its chain's record
+/// requires (SPEC 4.4: a recheck runs at the fraction of the campaign it
+/// continues). Lowered to 1/3, as it was, the draw held none of them.
+#[cfg(unix)]
+#[test]
+fn survivors_drawn_at_one_in_eight_are_rechecked_at_one_in_eight_though_fewer_than_eight() {
+    let descriptions = drawn_at("src/lib.rs", 8, true, 3);
+    // At least one of them is off a draw modulo 3: what made the lowered
+    // fraction lose it.
+    assert!(
+        descriptions
+            .iter()
+            .any(|d| !key_hash("src/lib.rs", d).is_multiple_of(3)),
+        "{descriptions:?}"
+    );
+    let listing: Vec<serde_json::Value> = descriptions
+        .iter()
+        .enumerate()
+        .map(|(i, d)| of_genre("src/lib.rs", 3 + i as u32, d, "FnValue"))
+        .collect();
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let json = serde_json::to_string(&names).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &["tests/engine.rs"],
+        &[
+            (nunki::mutants::NAMES_ENV, json.as_str()),
+            (nunki::mutants::SAMPLE_ENV, "8"),
+        ],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert_eq!(nunki::mutants::unmeasured(&said), None, "{said}");
+    let line = said_ran_at(&said);
+    assert_eq!(
+        (line["sampled"].as_u64(), line["listed"].as_u64()),
+        (Some(8), Some(3)),
+        "{said}"
+    );
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    assert_eq!(
+        survivors_of(&said),
+        names.iter().cloned().collect(),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (3, 3, 3), "{said}");
+}
+
+/// A mutant handed by name that the draw at a handed fraction leaves out is
+/// chosen anyway: it is run and judged, and, surviving, printed and
+/// counted — never left out to read as one the recheck killed.
+#[cfg(unix)]
+#[test]
+fn a_name_the_draw_at_a_handed_fraction_leaves_out_is_still_run_and_judged() {
+    let drawn = drawn_at("src/lib.rs", 8, true, 1);
+    let left = drawn_at("src/lib.rs", 8, false, 1);
+    let listing = vec![
+        of_genre("src/lib.rs", 3, &drawn[0], "FnValue"),
+        of_genre("src/lib.rs", 4, &left[0], "FnValue"),
+    ];
+    let names: Vec<String> = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let json = serde_json::to_string(&names).unwrap();
+    let (said, why, status, _calls, ran) = leaky_campaign(
+        &listing,
+        &[],
+        &[],
+        &[
+            (nunki::mutants::NAMES_ENV, json.as_str()),
+            (nunki::mutants::SAMPLE_ENV, "8"),
+        ],
+    );
+    assert_eq!(status, Some(0), "{why}");
+    assert!(nunki::mutants::completed(&said), "{said}\n{why}");
+    assert!(ran.contains(&names[1]), "{ran:?}");
+    assert_eq!(
+        survivors_of(&said),
+        names.iter().cloned().collect(),
+        "{said}"
+    );
+    assert_eq!(tallies(&said), (2, 2, 2), "{said}");
+    assert_eq!(said_ran_at(&said)["sampled"].as_u64(), Some(8), "{said}");
 }

@@ -1531,6 +1531,20 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
     // campaigns' counts alone, and that is said, with the commits they were
     // measured on: a judgment at this `HEAD` that tried nothing here.
     let reached_none = campaign.stopped.is_none() && campaign.chain.ran == Some(0);
+    // Or it reached some, and its draw at the chain's fraction held none of
+    // them: the chain's sample holds none of this scope's mutants, which is
+    // a measurement too (ruled by the owner on 2026-12-07), judged alike.
+    let drew_none = campaign
+        .chain
+        .sample
+        .filter(|s| reached_none && s.listed > 0)
+        .map(|s| (s.k, s.listed));
+    let why_none = match drew_none {
+        Some((k, listed)) => {
+            format!(": its sample of 1/{k} held none of the {listed} mutant(s) it reached")
+        }
+        None => ": it reached no mutant".to_string(),
+    };
     let mut lines: Vec<String> = earlier
         .iter()
         .map(|link| format!("{} — {}", named(&link.scope, &link.head), own(link.tried)))
@@ -1539,11 +1553,7 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
         "{} — {}{}",
         named(&campaign.chain.scope, &campaign.head),
         own(campaign.chain.ran),
-        if reached_none {
-            ": it reached no mutant"
-        } else {
-            ""
-        }
+        if reached_none { why_none.as_str() } else { "" }
     ));
     let files = match &campaign.files {
         Some(files) => format!(" over {} file(s)", files.len()),
@@ -1556,7 +1566,7 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
             Some(sample) if sample.k > 1 => format!(", at the chain's fraction of 1/{}", sample.k),
             _ => String::new(),
         };
-        (fraction, carried_from(campaign))
+        (fraction, carried_from(campaign, drew_none.is_some()))
     } else {
         (sample, String::new())
     };
@@ -1571,8 +1581,9 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
 /// Whose counts a judgment carries when the last campaign of its chain
 /// reached no mutant ([`chain_said`]): the commits the reconstruction's files
 /// were measured on, in the chain's order — or the campaigns before it, when
-/// the files were not counted.
-fn carried_from(campaign: &Campaign) -> String {
+/// the files were not counted. `drew_none`: the last campaign reached
+/// mutants, and its draw at the chain's fraction held none of them.
+fn carried_from(campaign: &Campaign, drew_none: bool) -> String {
     let on: BTreeSet<&str> = campaign
         .files
         .iter()
@@ -1587,12 +1598,23 @@ fn carried_from(campaign: &Campaign) -> String {
         .map(|head| crate::text::one_line(short(head)))
         .collect();
     if heads.is_empty() {
-        ", carrying the counts of the campaigns before it, as the last one reached no mutant"
-            .to_string()
+        if drew_none {
+            ", carrying the counts of the campaigns before it, as the last one's sample held \
+             none of its mutants"
+                .to_string()
+        } else {
+            ", carrying the counts of the campaigns before it, as the last one reached no mutant"
+                .to_string()
+        }
     } else {
         format!(
-            ", carrying the counts measured at {}, as the last campaign reached no mutant",
-            heads.join(", ")
+            ", carrying the counts measured at {}, {}",
+            heads.join(", "),
+            if drew_none {
+                "as the last campaign's sample held none of its mutants"
+            } else {
+                "as the last campaign reached no mutant"
+            }
         )
     }
 }

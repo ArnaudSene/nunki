@@ -101,8 +101,13 @@ merged since the last one. `AGENTS.md`, under "Releases", says how.
   now lets that genre alone through the check. It bounds a campaign handed
   names to its own files, and sets aside what the tool ran outside the
   choice: survivors, counts and pace are the chosen mutants' alone, and the
-  campaign says how many extras ran. `nunki init --refresh` brings a
-  project's script up to date, and its next campaign then runs full.
+  campaign says how many extras ran. A recheck is drawn at its chain's
+  fraction even when it lists fewer mutants than that fraction's
+  denominator, so its survivors are drawn again and it is recorded in its
+  chain. A draw at that fraction that holds none of the scope's mutants is
+  a campaign without survivors, judged on the counts the chain carries.
+  `nunki init --refresh` brings a project's script up to date, and its
+  next campaign then runs full.
 
 ## [0.2.0] - 2026-11-04
 
