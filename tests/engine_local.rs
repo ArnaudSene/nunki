@@ -766,6 +766,7 @@ fn a_launched_campaign_is_handed_its_budget_its_pace_and_its_chains_fraction() {
         k: 3,
         listed: 36,
         paced: Some(60),
+        extras: None,
     });
     nunki::mutants::write(&v.mission, &on_file).unwrap();
 

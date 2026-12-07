@@ -704,26 +704,43 @@ pub struct Sample {
     /// The seconds a mutant the script sized the sample with, when it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paced: Option<u32>,
+    /// How many mutants the tool ran that the campaign did not choose, when
+    /// it ran any ([`Sampled::extras`]): run, and neither judged nor counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras: Option<u32>,
 }
 
 impl Sample {
-    /// "a sample of 1/3 of 48, sized at 20 s a mutant", or "the whole of 48".
+    /// "a sample of 1/3 of 48, sized at 20 s a mutant", or "the whole of 48";
+    /// followed by ", and 4 mutant(s) not chosen ran unjudged" when the tool
+    /// ran mutants against the filter.
     pub fn said(&self) -> String {
         let paced = match self.paced {
             Some(s) => format!(", sized at {s} s a mutant"),
             None => String::new(),
         };
+        let extras = match self.extras {
+            Some(n) if n > 0 => format!(
+                ", and {n} mutant(s) not chosen ran unjudged — the tool adds them against \
+                 the filter"
+            ),
+            _ => String::new(),
+        };
         if self.k > 1 {
-            format!("a sample of 1/{} of {}{paced}", self.k, self.listed)
+            format!("a sample of 1/{} of {}{paced}{extras}", self.k, self.listed)
         } else {
-            format!("the whole of {}", self.listed)
+            format!("the whole of {}{extras}", self.listed)
         }
     }
 }
 
 /// What the line a script prints before its terminal one says it ran at:
 /// `{"sampled":k,"listed":n,"paced":s,"pace":m}`, `pace` the seconds a
-/// mutant took, when any was tried.
+/// mutant took, when any was tried — of the mutants judged alone, so that a
+/// tool running mutants the campaign did not choose does not slow the next
+/// budget's pace; and `extras`, how many such mutants ran, when any did:
+/// cargo-mutants 27.1.0 runs its `StructField` mutants whatever the filter
+/// says, and the Rust stack's script sets them aside (SPEC 4.4, gate 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Sampled {
     pub sampled: u32,
@@ -732,6 +749,8 @@ pub struct Sampled {
     pub paced: Option<u32>,
     #[serde(default)]
     pub pace: Option<u32>,
+    #[serde(default)]
+    pub extras: Option<u32>,
 }
 
 /// The line that says what a campaign ran at ([`Sampled`]): `Ok(None)` from
@@ -1494,7 +1513,9 @@ pub fn chain_said(campaign: &Campaign, coders: &BTreeMap<String, Triage>) -> Vec
         None => "tried: not said".to_string(),
     };
     let sample = match &campaign.chain.sample {
-        Some(sample) if sample.k > 1 => format!(", {}", sample.said()),
+        Some(sample) if sample.k > 1 || sample.extras.is_some_and(|n| n > 0) => {
+            format!(", {}", sample.said())
+        }
         _ => String::new(),
     };
     let earlier = &campaign.chain.earlier;
@@ -2314,6 +2335,7 @@ fn record(
         k: s.sampled,
         listed: s.listed,
         paced: s.paced,
+        extras: s.extras.filter(|n| *n > 0),
     });
     let mut files = trusted_files(text, head, chain.handed.as_deref());
     let mut counted = tried(text);

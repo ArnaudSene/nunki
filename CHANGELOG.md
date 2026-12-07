@@ -93,6 +93,16 @@ merged since the last one. `AGENTS.md`, under "Releases", says how.
   now written to `FOLLOWUP_HQ.md` and joined to the volet's cause, after
   the report. It opens no way past the rigor: where the plain verb is
   refused, so is the verb with a ruling, and it writes nothing (#182).
+- **A Rust campaign judges only the mutants it chose.** cargo-mutants
+  27.1.0 runs its `StructField` mutants ("delete field x from struct P
+  expression in f") whatever its filter says. That made every recheck by
+  name fail its check before the run, made some sampled campaigns fail it
+  too, and let unchosen mutants be counted. The Rust stack's `mutation.sh`
+  now lets that genre alone through the check. It bounds a campaign handed
+  names to its own files, and sets aside what the tool ran outside the
+  choice: survivors, counts and pace are the chosen mutants' alone, and the
+  campaign says how many extras ran. `nunki init --refresh` brings a
+  project's script up to date, and its next campaign then runs full.
 
 ## [0.2.0] - 2026-11-04
 

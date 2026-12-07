@@ -1157,7 +1157,9 @@ mkdir -p "$out"
 # `-F` alone, which selects in every file of the crate; and it runs the two
 # together under that one filter, with no `--file`, which would keep out a
 # named mutant whose file was not handed: the sample below is drawn from
-# that list and handed as the filter. Handed no path, its scope reaches
+# that list and handed as the filter. (With a tool that adds mutants against
+# the filter, as 27.1.0 adds its `StructField` ones, a `--file` for each file
+# of the mutants listed bounds what it adds: see below.) Handed no path, its scope reaches
 # nothing, and no diff is read: `git diff` given no path is the whole of it.
 #
 # A name that is not listed is a mutant no longer in the code — its line
@@ -1223,11 +1225,55 @@ if [ -n "$names" ]; then
     echo "nunki: $(printf '%s' "$missing" | jq 'length') of the $named mutant(s) this campaign was handed by name are not in the code it runs on — the code they mutate moved or changed since they were measured — so it measured nothing: $(printf '%s' "$missing" | jq -c '.[:5]')" >&2
     exit 1
   fi
+  # What the filter of names lists beyond the names is what the tool adds
+  # against it. cargo-mutants 27.1.0 applies no `-F`, `-E` or `exclude_re`
+  # to its `StructField` mutants ("delete field x from struct P expression
+  # in f", on a struct expression with a `..base`): listed under the filter
+  # of names over the whole crate, they all come back — 43 of them on
+  # nunki's own repository — and run with the named ones. So they are kept
+  # out of the list the sample is drawn from, and only that genre, told by
+  # the `genre` the tool gives it and never by its name, is tolerated: any
+  # other mutant listed against the filter is a filter the tool read
+  # otherwise, and the campaign measured nothing. Upstream, the defect is
+  # sourcefrog/cargo-mutants#632, fixed by #634 after 27.1.0; this and every
+  # line below that speaks of the leak can go once a release carrying #634
+  # is the pinned version. With such a tool nothing is added, and the
+  # campaign runs as it did before.
+  if ! added=$(jq -c --argjson want "$names" '
+    [.[] | select(.name as $n | any($want[]; . == $n) | not)]' "$out/named.json"); then
+    echo "nunki: cannot read the list of the mutants this campaign was handed by name, so it measured nothing" >&2
+    exit 1
+  fi
+  if [ "$added" != "[]" ]; then
+    if ! printf '%s' "$added" | jq -e 'all(.[]; .genre == "StructField")' > /dev/null; then
+      echo "nunki: listed under the filter of the $named name(s) it was handed, cargo mutants added mutants of a genre other than StructField, the one it is known to add against a filter, so it measured nothing: $(printf '%s' "$added" | jq -c '[.[].name][:5]')" >&2
+      exit 1
+    fi
+    if ! jq -c --argjson want "$names" '
+      [.[] | select(.name as $n | any($want[]; . == $n))]' "$out/named.json" > "$out/named.kept"; then
+      echo "nunki: cannot read the list of the mutants this campaign was handed by name, so it measured nothing" >&2
+      exit 1
+    fi
+    mv "$out/named.kept" "$out/named.json"
+  fi
   if ! jq -s -c '(.[0] + .[1]) | unique_by(.name)' "$out/own.json" "$out/named.json" > "$listed"; then
     echo "nunki: cannot join the mutants this campaign reaches and the ones it was handed by name, so it measured nothing" >&2
     exit 1
   fi
   set --
+  # And what the tool may add while it runs is bounded by the campaign's
+  # files: those of the mutants it listed — the ones its diff reaches and
+  # the ones it was handed — each by a `--file`, which 27.1.0 does apply to
+  # every genre, and within which the filter still selects every name. A
+  # recheck handed names then runs the leaked mutants of its own files, not
+  # the whole crate's. Without a leak no `--file` is given, as before.
+  if [ "$added" != "[]" ]; then
+    if ! files=$(jq -r '[.[].file] | unique | map("--file", .) | @sh' "$listed"); then
+      echo "nunki: cannot read the files of this campaign's mutants, so it measured nothing" >&2
+      exit 1
+    fi
+    eval "set -- $files"
+  fi
 elif [ -n "${NUNKI_BASE:-}" ]; then
   set -- --in-diff "$diff"
 else
@@ -1488,8 +1534,9 @@ fi
 # chosen. Measured on 27.1.0: names such as
 # `replace <impl Spawner for ContainerSpawner>::alive -> io::Result<u8>`
 # and `vec![Box::leak(Box::new(Default::default()))]` come back exactly,
-# and the tool's own tallies and `mutants.json` then count the sample alone.
-# A listing that fails, a filter that does not select what was chosen, or a
+# and the tool's own tallies and `mutants.json` then count the sample alone
+# — but for the `StructField` mutants 27.1.0 adds against any filter, which
+# are set aside once it is done (see "set aside" below). A listing that fails, a filter that does not select what was chosen, or a
 # sample that came out empty while the scope holds mutants measured
 # nothing, and says so: never a fallback to the whole. Given no budget and
 # no fraction, as by an older `nunki`, the campaign runs whole, unlisted.
@@ -1508,7 +1555,8 @@ done
 k=1
 n=""
 # A campaign handed names was listed above, and always runs under a filter:
-# its scope is the whole crate, and the filter is what keeps it to the
+# its scope is the whole crate — or, with a tool that adds mutants against
+# the filter, the files of its own — and the filter is what keeps it to the
 # mutants listed.
 if [ -n "$names" ] || [ -n "$budget" ] || [ -n "$fixed" ]; then
   if [ -z "$names" ]; then
@@ -1572,11 +1620,30 @@ if [ -n "$names" ] || [ -n "$budget" ] || [ -n "$fixed" ]; then
       echo "nunki: a sample of 1/$k of the $n mutants this campaign reaches holds none of them, so it measured nothing: a budget of $budget s at $pace s a mutant is too small for them; raise mutation_minutes" >&2
       exit 1
     fi
-    if ! cargo mutants --no-config --list --json --exclude-re "replace main -> " "$@" -F "$re" > "$listed.check" 2> "$listed.err" \
-      || [ "$(jq -c '[.[].name] | sort' "$listed.check")" != "$chosen" ]; then
-      echo "nunki: the filter for this campaign's sample of 1/$k did not select the $m mutants chosen, so it measured nothing" >&2
+    # Every mutant chosen is listed, once, and nothing else is but what the
+    # tool is known to add against a filter: the `StructField` mutants of
+    # the campaign's scope (cargo-mutants 27.1.0, see the names above), told
+    # by their `genre`. Those run, and are set aside once the tool is done:
+    # never judged, never counted. Any other mutant listed is a filter the
+    # tool read otherwise, and the campaign measured nothing.
+    if ! cargo mutants --no-config --list --json --exclude-re "replace main -> " "$@" -F "$re" > "$listed.check" 2> "$listed.err"; then
+      echo "nunki: the filter for this campaign's sample of 1/$k did not select the $m mutants chosen, so it measured nothing: cargo mutants could not list it" >&2
+      tail -n 20 "$listed.err" >&2
       exit 1
     fi
+    [ -s "$listed.check" ] || printf '[]\n' > "$listed.check"
+    if ! verdict=$(jq -r --argjson chosen "$chosen" '
+      [.[] | select(.name as $n | any($chosen[]; . == $n) | not)] as $added
+      | if ([.[].name | select(. as $n | any($chosen[]; . == $n))] | sort) != $chosen
+        then "a mutant chosen is not listed, or is listed twice"
+        elif any($added[]; .genre != "StructField")
+        then "it also lists \($added | map(select(.genre != "StructField")) | length) mutant(s) not chosen, of a genre other than StructField, the one the tool is known to add against a filter"
+        else "selected"
+        end' "$listed.check") || [ "$verdict" != selected ]; then
+      echo "nunki: the filter for this campaign's sample of 1/$k did not select the $m mutants chosen, so it measured nothing: ${verdict:-its listing cannot be read}" >&2
+      exit 1
+    fi
+    printf '%s\n' "$chosen" > "$out/chosen.json"
     set -- "$@" -F "$re"
   fi
 fi
@@ -1673,6 +1740,64 @@ case "$status" in
     ;;
 esac
 
+# What the tool ran against the filter is set aside here, before anything is
+# read: a campaign judges the mutants it chose, and no other. Measured on
+# cargo-mutants 27.1.0, its `StructField` mutants run whatever `-F` says —
+# under `-F double`, "delete field x from struct Point expression in origin"
+# ran, was missed, and counted in `missed` and `total_mutants`. The check
+# before the run let in only those, and only within the campaign's scope.
+#
+# The outcomes of mutants not chosen are taken out of `outcomes.json`, and
+# each one out of the tally its summary counts in; the mutants not chosen
+# out of `mutants.json` and `total_mutants`. Everything below then reads
+# what was judged — the survivors, the tallies, the files' counts and the
+# pace, which counts the seconds of the mutants judged alone, so that extras
+# never make the next budget's sample smaller than it should be. How many
+# ran outside the choice is said, as `extras`, on the line that says what
+# the campaign ran at.
+#
+# Only a campaign run under a filter has a choice (`chosen.json`, written by
+# the check). One that ran whole judges every mutant its scope reaches,
+# `StructField` ones too. And when nothing was added — a tool carrying
+# #634 — the tool's files are read as they are, as before.
+extras=0
+if [ -f "$out/chosen.json" ]; then
+  if ! extras=$(jq --slurpfile chosen "$out/chosen.json" '
+    [ .outcomes[]
+      | select(.scenario | type == "object")
+      | select(.scenario.Mutant.name as $n | any($chosen[0][]; . == $n) | not) ]
+    | length' "$outcomes") || [ -z "$extras" ]; then
+    echo "nunki: cannot tell the mutants this campaign chose from the others in $outcomes, so it measured nothing" >&2
+    exit 1
+  fi
+fi
+if [ "$extras" -gt 0 ]; then
+  judged="$out/judged"
+  mkdir -p "$judged"
+  # shellcheck disable=SC2016
+  if ! jq -c --slurpfile chosen "$out/chosen.json" --slurpfile listed "$listing" '
+    def chosen: .name as $n | any($chosen[0][]; . == $n);
+    def less($by): if type == "number" then . - $by else . end;
+    [ .outcomes[]
+      | select((.scenario | type == "object") and (.scenario.Mutant | chosen | not)) ] as $set
+    | def tally($s): [$set[] | select(.summary == $s)] | length;
+    .outcomes |= map(select((.scenario | type != "object") or (.scenario.Mutant | chosen)))
+    | .missed |= less(tally("MissedMutant"))
+    | .caught |= less(tally("CaughtMutant"))
+    | .timeout |= less(tally("Timeout"))
+    | .unviable |= less(tally("Unviable"))
+    | .total_mutants |= less([$listed[0][] | select(chosen | not)] | length)
+    ' "$outcomes" > "$judged/outcomes.json" \
+    || ! jq -c --slurpfile chosen "$out/chosen.json" '
+    map(select(.name as $n | any($chosen[0][]; . == $n)))' "$listing" > "$judged/mutants.json"; then
+    echo "nunki: cannot set aside the $extras mutant(s) cargo mutants ran outside this campaign's choice, so it measured nothing" >&2
+    exit 1
+  fi
+  echo "nunki: cargo mutants ran $extras mutant(s) this campaign did not choose — the StructField mutants it adds against a filter — and they are not judged nor counted" >&2
+  outcomes="$judged/outcomes.json"
+  listing="$judged/mutants.json"
+fi
+
 # One line per survivor: each outcome whose summary is `MissedMutant`.
 #
 # **Its `name` is the identifier**, and nothing shorter will do. Measured
@@ -1746,13 +1871,16 @@ fi
 # chain: the fraction's denominator, how many mutants the scope reached
 # before the sample, the pace the sample was sized with, and the seconds a
 # mutant took — each mutant's build and test, the baseline left out,
-# rounded up — when any was tried. Said only of a campaign that was listed.
-if [ -n "$n" ] && ! jq -c --argjson k "$k" --argjson n "$n" --argjson paced "$pace" '
+# rounded up — when any was tried, of the mutants judged alone; and how many
+# mutants the tool ran outside the choice, `extras`, when it ran any (see
+# "set aside" above). Said only of a campaign that was listed.
+if [ -n "$n" ] && ! jq -c --argjson k "$k" --argjson n "$n" --argjson paced "$pace" --argjson extras "$extras" '
   [ .outcomes[]
     | select(.scenario | type == "object")
     | [.phase_results[]?.duration // 0] | add // 0 ] as $took
   | {sampled: $k, listed: $n, paced: $paced}
     + (if ($took | length) > 0 then {pace: (($took | add) / ($took | length) | ceil)} else {} end)
+    + (if $extras > 0 then {extras: $extras} else {} end)
   ' "$outcomes"; then
   echo "nunki: cannot read what this campaign ran at out of $outcomes" >&2
   exit 1

@@ -2179,6 +2179,214 @@ fn live_the_shipped_mutation_script_answers_for_the_changed_lines() {
     );
 }
 
+/// The key the Rust stack's script samples a mutant by — the file and the
+/// description, as one JSON string — hashed as its `jq` hashes it.
+fn sample_key_hash(file: &str, description: &str) -> u64 {
+    serde_json::to_string(&[file, description])
+        .unwrap()
+        .chars()
+        .fold(5381u64, |h, c| (h * 33 + u64::from(c)) % 1_000_003)
+}
+
+/// Against the real tool, whose 27.1.0 runs its `StructField` mutants
+/// whatever `-F` says (sourcefrog/cargo-mutants#632), the shipped script
+/// judges the mutants its campaign chose and no other (SPEC 4.4, gate 7):
+///
+/// - handed one name and no path, at a sample of 1/3, as a recheck is: it
+///   ends `done`, judges that mutant alone, and of the `StructField` mutants
+///   the tool adds runs only those of the named mutant's file — not the one
+///   in `src/far.rs`;
+/// - over a diff that reaches the struct expression and `double`, at a
+///   sample that leaves the `StructField` mutant out: it ends `done`, and its
+///   counts are the sample's.
+///
+/// ```text
+/// cargo test --test mutants live_the_shipped_mutation_script_judges_only_the_mutants_it_chose -- --ignored
+/// ```
+#[test]
+#[ignore = "runs a real mutation campaign; needs cargo-mutants; run by hand"]
+fn live_the_shipped_mutation_script_judges_only_the_mutants_it_chose() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("crate");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let lib = |x: &str, double: &str| {
+        format!(
+            "pub mod far;\n\n\
+             #[derive(Default)]\npub struct Point {{\n    pub x: i32,\n    pub y: i32,\n}}\n\n\
+             pub fn origin() -> Point {{\n    Point {{\n        x: {x},\n        \
+             ..Default::default()\n    }}\n}}\n\n\
+             pub fn double(n: i32) -> i32 {{\n    {double}\n}}\n\n\
+             #[cfg(test)]\nmod tests {{\n    #[test]\n    fn double_works() {{\n        \
+             assert!(super::double(2) > 0);\n    }}\n}}\n"
+        )
+    };
+    std::fs::write(root.join("src/lib.rs"), lib("0", "n * 2")).unwrap();
+    std::fs::write(
+        root.join("src/far.rs"),
+        "pub fn far() -> crate::Point {\n    crate::Point {\n        y: 1,\n        \
+         ..Default::default()\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    git(&root, &["init", "-q", "-b", "dev"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "base"]);
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("src/lib.rs"), lib("1", "n + n")).unwrap();
+    git(&root, &["commit", "-q", "-am", "L1"]);
+
+    nunki::init::init(&root, &dir.path().join("nunki"), &["rust".to_string()]).unwrap();
+    let script = dir
+        .path()
+        .join("nunki/stacks/rust")
+        .join(nunki::mutants::SCRIPT);
+    let outcomes = |campaign: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(root.join(format!(
+            "target/mutants-{campaign}/mutants.out/outcomes.json"
+        )))
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["scenario"]["Mutant"]["name"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    // The whole crate, as the tool lists it: the leak is there to measure.
+    let listing = bare(std::process::Command::new("cargo"))
+        .args(["mutants", "--no-config", "--list", "--json"])
+        .current_dir(&root)
+        .output()
+        .expect("cargo-mutants must be installed");
+    let listing: Vec<serde_json::Value> = serde_json::from_slice(&listing.stdout).unwrap();
+    let genre = |g: &str| -> Vec<String> {
+        listing
+            .iter()
+            .filter(|m| m["genre"] == g)
+            .map(|m| m["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let fields = genre("StructField");
+    assert_eq!(fields.len(), 2, "one in each file: {fields:?}");
+    let named = listing
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .find(|n| n.ends_with("replace double -> i32 with 1"))
+        .expect("a mutant of double that survives")
+        .to_string();
+
+    let names = serde_json::to_string(&[&named]).unwrap();
+    let out = bare(std::process::Command::new(&script))
+        .arg("campaign-1")
+        .env(nunki::mutants::NAMES_ENV, &names)
+        .env(nunki::mutants::BASE_ENV, &base)
+        .env(nunki::mutants::SAMPLE_ENV, "3")
+        .env(nunki::mutants::BUDGET_ENV, "2700")
+        .current_dir(&root)
+        .output()
+        .expect("the script runs; cargo-mutants must be installed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(nunki::mutants::completed(&stdout), "{stdout}\n{stderr}");
+    assert_eq!(nunki::mutants::unmeasured(&stdout), None, "{stdout}");
+    assert_eq!(nunki::mutants::tried(&stdout), Some(1), "{stdout}");
+    assert_eq!(
+        nunki::mutants::parse(&stdout)
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![named.clone()],
+        "{stdout}"
+    );
+    let said = nunki::mutants::sampled(&stdout).unwrap().unwrap();
+    assert_eq!((said.listed, said.extras), (1, Some(1)), "{stdout}");
+    let ran = outcomes("campaign-1");
+    assert!(
+        ran.iter().all(|n| !n.starts_with("src/far.rs")),
+        "a StructField mutant outside the campaign's files ran: {ran:?}"
+    );
+    assert_eq!(
+        ran.len(),
+        2,
+        "the named mutant and its file's leak: {ran:?}"
+    );
+
+    // Over the diff, at a sample that leaves the struct expression's
+    // `StructField` mutant out: it is listed by the diff, leaks past the
+    // sample's filter, runs, and is not judged.
+    let field = fields
+        .iter()
+        .find(|f| f.starts_with("src/lib.rs:"))
+        .unwrap()
+        .clone();
+    let description = field.splitn(4, ':').nth(3).unwrap().trim_start();
+    let k = (2..10)
+        .find(|k| !sample_key_hash("src/lib.rs", description).is_multiple_of(*k))
+        .unwrap();
+    let out = bare(std::process::Command::new(&script))
+        .arg("campaign-2")
+        .arg("src/lib.rs")
+        .env(nunki::mutants::BASE_ENV, &base)
+        .env(nunki::mutants::SAMPLE_ENV, k.to_string())
+        .env(nunki::mutants::BUDGET_ENV, "2700")
+        .current_dir(&root)
+        .output()
+        .expect("the script runs; cargo-mutants must be installed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(nunki::mutants::completed(&stdout), "{stdout}\n{stderr}");
+    assert_eq!(nunki::mutants::unmeasured(&stdout), None, "{stdout}");
+    let listed: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(root.join("target/mutants-campaign-2/listed.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        listed.iter().any(|m| m["name"] == field.as_str()),
+        "the diff reaches the struct expression: {listed:?}"
+    );
+    let chosen: std::collections::BTreeSet<String> = listed
+        .iter()
+        .filter(|m| {
+            let name = m["name"].as_str().unwrap();
+            let description = name.splitn(4, ':').nth(3).unwrap().trim_start();
+            sample_key_hash(m["file"].as_str().unwrap(), description).is_multiple_of(k)
+        })
+        .map(|m| m["name"].as_str().unwrap().to_string())
+        .collect();
+    let leaked = usize::from(!chosen.contains(&field));
+    assert!(!chosen.is_empty(), "the sample of 1/{k} holds a mutant");
+    let said = nunki::mutants::sampled(&stdout).unwrap().unwrap();
+    assert_eq!(
+        (said.sampled, said.listed as usize),
+        (k as u32, listed.len()),
+        "{stdout}"
+    );
+    assert_eq!(said.extras, Some(1), "{stdout}");
+    assert_eq!(leaked, 1);
+    assert_eq!(
+        nunki::mutants::tried(&stdout),
+        Some(chosen.len() as u32),
+        "{stdout}"
+    );
+    let survivors: std::collections::BTreeSet<String> = nunki::mutants::parse(&stdout)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(survivors.is_subset(&chosen), "{stdout}");
+    let ran = outcomes("campaign-2");
+    assert!(ran.contains(&field), "the leak ran: {ran:?}");
+    assert_eq!(ran.len(), chosen.len() + 1, "{ran:?}");
+}
+
 // ---------------------------------------------------------------------------
 // How many mutants a campaign tried, for a `standard` mission's gate 7.
 // ---------------------------------------------------------------------------
@@ -9379,6 +9587,7 @@ fn a_partial_campaign_runs_at_its_chains_fraction_and_a_full_one_sizes_its_own()
         k: 3,
         listed: 30,
         paced: Some(47),
+        extras: None,
     });
     assert_eq!(mutants::fraction(&partial, Some(&previous)), Some(3));
     assert_eq!(mutants::fraction(&full, Some(&previous)), None);
@@ -9421,6 +9630,7 @@ fn a_partial_campaign_at_another_fraction_than_its_chains_is_not_recorded() {
         k: 3,
         listed: 15,
         paced: Some(60),
+        extras: None,
     });
     let log = |k: u32| {
         format!(
@@ -9435,7 +9645,8 @@ fn a_partial_campaign_at_another_fraction_than_its_chains_is_not_recorded() {
         Some(mutants::Sample {
             k: 3,
             listed: 9,
-            paced: Some(60)
+            paced: Some(60),
+            extras: None,
         })
     );
     assert_eq!(
@@ -9491,6 +9702,7 @@ fn a_sampled_campaign_says_its_fraction() {
         k: 4,
         listed: 40,
         paced: Some(60),
+        extras: None,
     });
     let said = mutants::chain_said(&campaign, &std::collections::BTreeMap::new()).join("\n");
     assert!(
@@ -9501,9 +9713,97 @@ fn a_sampled_campaign_says_its_fraction() {
         k: 1,
         listed: 40,
         paced: Some(60),
+        extras: None,
     });
     let said = mutants::chain_said(&campaign, &std::collections::BTreeMap::new()).join("\n");
     assert!(!said.contains("sample"), "{said}");
+}
+
+/// How many mutants the tool ran that the campaign did not choose — the
+/// `StructField` mutants cargo-mutants 27.1.0 adds against a filter — is
+/// read from the line that says what it ran at, and kept on the campaign's
+/// record; a count of 0, or none, keeps nothing.
+#[test]
+fn the_mutants_a_tool_ran_outside_the_choice_are_read_and_kept() {
+    let done = "{\"campaign\":\"done\",\"tried\":4,\"found\":4,\"missed\":0}\n";
+    let line =
+        format!("{{\"sampled\":3,\"listed\":12,\"paced\":60,\"pace\":47,\"extras\":5}}\n{done}");
+    let said = mutants::sampled(&line).unwrap().unwrap();
+    assert_eq!((said.extras, said.pace), (Some(5), Some(47)));
+    let line = format!("{{\"sampled\":3,\"listed\":12}}\n{done}");
+    assert_eq!(mutants::sampled(&line).unwrap().unwrap().extras, None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tree, before, after) = before_and_after(dir.path());
+    let mut previous = on_file_with(&before, vec![], &[("src/lib.rs", 3), ("src/other.rs", 2)]);
+    previous.chain.sample = Some(mutants::Sample {
+        k: 3,
+        listed: 15,
+        paced: Some(60),
+        extras: None,
+    });
+    let log = |extras: u32| {
+        format!(
+            "{{\"sampled\":3,\"listed\":9,\"paced\":60,\"pace\":20,\"extras\":{extras}}}\n{}",
+            counted_log(&[], &[("src/lib.rs", 4)])
+        )
+    };
+    let kept = |extras: u32| {
+        let at = dir.path().join(format!("extras-{extras}"));
+        recorded_partial(&at, &tree, &before, &after, &previous, &log(extras))
+            .chain
+            .sample
+            .unwrap()
+            .extras
+    };
+    assert_eq!(kept(5), Some(5));
+    assert_eq!(kept(0), None);
+}
+
+/// What `mission status`, the monitor and the follow-up say of a campaign
+/// whose tool ran mutants it did not choose: how many, after its fraction —
+/// and of one that ran whole under a filter of names, too.
+#[test]
+fn a_campaign_whose_tool_ran_mutants_it_did_not_choose_says_how_many() {
+    let mut campaign = on_file_at("aaaaaaaaaaaaaaaa", vec![], Some(10));
+    let sample = |k: u32, extras: Option<u32>| {
+        Some(mutants::Sample {
+            k,
+            listed: 40,
+            paced: Some(60),
+            extras,
+        })
+    };
+    let said = |campaign: &Campaign| {
+        mutants::chain_said(campaign, &std::collections::BTreeMap::new()).join("\n")
+    };
+    campaign.chain.sample = sample(4, Some(3));
+    let line = said(&campaign);
+    assert!(
+        line.contains(
+            "a sample of 1/4 of 40, sized at 60 s a mutant, and 3 mutant(s) not chosen ran \
+             unjudged — the tool adds them against the filter"
+        ),
+        "{line}"
+    );
+    campaign.chain.sample = sample(1, Some(3));
+    let line = said(&campaign);
+    assert!(
+        line.contains("the whole of 40, and 3 mutant(s) not chosen ran unjudged"),
+        "{line}"
+    );
+    campaign.chain.sample = sample(1, Some(0));
+    let line = said(&campaign);
+    assert!(
+        !line.contains("whole") && !line.contains("unjudged"),
+        "{line}"
+    );
+    campaign.chain.sample = sample(4, Some(0));
+    let line = said(&campaign);
+    assert!(
+        line.contains("a sample of 1/4 of 40, sized at 60 s a mutant —"),
+        "{line}"
+    );
 }
 
 /// A chain whose last campaign reached no mutant says so on that campaign's
@@ -9530,6 +9830,7 @@ fn a_chain_whose_last_campaign_reached_no_mutant_says_whose_counts_it_carries() 
             k: 3,
             listed: 0,
             paced: Some(60),
+            extras: None,
         });
         campaign.chain.earlier = vec![
             link(&a, Scope::Full { why: String::new() }, 5),
