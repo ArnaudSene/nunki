@@ -123,7 +123,21 @@ fn a_lift_names_the_human_the_reason_and_leaves_the_verdict_alone() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("Alex Martin"), "{text}");
     assert!(text.contains("behind the VPN"), "{text}");
-    assert!(text.contains("FINDINGS"), "{text}");
+    the_verdict_is_said_kept_and_not_blocking(&text);
+}
+
+/// What a lift says of `VERDICT.json`: that it is never rewritten, and that
+/// the lift lets the mission go on — never a bare "stays `FINDINGS`", which
+/// a reader of `FOLLOWUP_HQ.md` takes for a blocker after the mission has
+/// gone on to `Verified`.
+fn the_verdict_is_said_kept_and_not_blocking(text: &str) {
+    assert!(
+        text.contains("This lift is what lets the mission go on."),
+        "{text}"
+    );
+    assert!(text.contains("`VERDICT.json` is never"), "{text}");
+    assert!(text.contains("not a blocker"), "{text}");
+    assert!(!text.contains("stays `FINDINGS`"), "{text}");
 }
 
 // --- severities, and the lift nunki records itself (SPEC 4.5) --------------
@@ -326,7 +340,7 @@ fn a_lift_by_nunki_is_said_as_nunkis_with_every_finding() {
         text.contains("- INFO — no security.txt: nothing is exposed"),
         "{text}"
     );
-    assert!(text.contains("`VERDICT.json` stays `FINDINGS`"), "{text}");
+    the_verdict_is_said_kept_and_not_blocking(&text);
 }
 
 /// What `push` and `mission status` print of a lift: its findings when

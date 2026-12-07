@@ -1009,8 +1009,7 @@ fn main() -> ExitCode {
                     // Asked before anything in the slot's tree is read: a run
                     // live in it refuses the rebuild, and so does one the
                     // engine cannot answer for (SPEC 4.2).
-                    let asked: std::sync::Arc<dyn nunki::engine::Engine> =
-                        std::sync::Arc::new(nunki::engine::docker::Docker::real());
+                    let asked: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(&project);
                     let built = slot::rebuild(&project, slot.as_deref(), asked, |tree| {
                         println!("building the images for {stack}, this takes a while…");
                         if let Some(name) = &slot {
@@ -1073,10 +1072,17 @@ fn main() -> ExitCode {
                     }
                 }
                 SlotCommand::Reset { name, force } => {
-                    let engine = nunki::engine::docker::Docker::real();
-                    match slot::reset(&project, &name, &engine, force) {
+                    let engine = engine_for(&project);
+                    match slot::reset(&project, &name, engine.as_ref(), force) {
                         Ok(reset) => {
                             println!("reset     {}", reset.slot.tree.display());
+                            for path in &reset.unplanted {
+                                println!(
+                                    "          removed {} from the object store, neither a file \
+                                     nor a directory — the link itself, not what it points at",
+                                    path.display()
+                                );
+                            }
                             if reset.discarded {
                                 println!("          uncommitted work was discarded");
                             }
@@ -1306,8 +1312,7 @@ fn main() -> ExitCode {
                 Some(p) => p,
                 None => return ExitCode::FAILURE,
             };
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(&project);
             let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".into());
             let code = match nunki::verify::verify(&project, &mission, engine.clone(), &engine_bin)
             {
@@ -1430,6 +1435,16 @@ fn main() -> ExitCode {
                             nunki::verify::Step::LeftBehind { role, said } => {
                                 println!("left      the {role:?} run ended — {said}");
                             }
+                            nunki::verify::Step::GitdirLeft { said } => {
+                                for line in said {
+                                    eprintln!("nunki: warning: {line}");
+                                }
+                            }
+                            nunki::verify::Step::Unpinned { why } => {
+                                eprintln!(
+                                    "nunki: warning: this slot is not pinned to its engine: {why}"
+                                );
+                            }
                             nunki::verify::Step::CampaignEnded { since } => {
                                 println!(
                                     "campaign  ended — one had been rewriting the clean copy \
@@ -1543,8 +1558,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(&project);
             let on = if tree {
                 nunki::exec::On::Tree
             } else {
@@ -1710,8 +1724,7 @@ fn main() -> ExitCode {
             ));
             if let Some(id) = &mission {
                 let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".into());
-                let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                    std::sync::Arc::new(nunki::engine::docker::Docker::real());
+                let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(&project);
                 match probe::system_profile(&project, id, engine, &engine_bin) {
                     Ok(checks) => report.checks.extend(checks),
                     Err(e) => report.checks.push(check::Check {
@@ -1899,8 +1912,7 @@ fn probes(project: &Project, which: Option<&str>) -> Vec<check::Check> {
         }];
     };
     let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".into());
-    let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-        std::sync::Arc::new(nunki::engine::docker::Docker::real());
+    let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
 
     let mut checks =
         match probe::mission_profile(project, &slot, &stack, engine.clone(), &engine_bin) {
@@ -2014,8 +2026,7 @@ fn watch(project: &Project, id: &str, every: u64) -> ExitCode {
 /// `pause` and `resume` are one gesture in two directions, and printing them
 /// from one place keeps the two messages saying the same thing.
 fn pause(project: &Project, id: &str) -> ExitCode {
-    let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-        std::sync::Arc::new(nunki::engine::docker::Docker::real());
+    let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
     match nunki::gesture::pause(project, id, engine) {
         Ok(_) => {
             println!(
@@ -2245,12 +2256,21 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                 }
             };
             let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".into());
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
             match nunki::run::start(project, &id, &slot, engine, &engine_bin) {
                 Ok(started) => {
                     let state = started.state;
                     println!("mission {id} started in slot {}", state.slot);
+                    for left in &started.gitdir_left {
+                        eprintln!("nunki: warning: {}", left.said());
+                    }
+                    if let Some(why) = &started.unpinned {
+                        eprintln!("nunki: warning: this slot is not pinned to its engine: {why}");
+                    }
+                    println!(
+                        "origin  {}",
+                        nunki::run::compared_said(&state.flow.header().base, &started.compared)
+                    );
                     if let Some(brought) = &started.base {
                         println!(
                             "base    {}",
@@ -2354,8 +2374,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
 
         MissionCommand::Monitor { id } => {
             let engine_bin = std::env::var("HQ_ENGINE").unwrap_or_else(|_| "docker".into());
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
             let line = nunki::monitor::run(project, &id, engine, &engine_bin);
             println!(
                 "{}  monitor stops: {line}",
@@ -2397,8 +2416,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
 
         MissionCommand::Pause { id } => pause(project, &id),
         MissionCommand::Resume { id } => {
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
             match nunki::gesture::resume(project, &id, engine) {
                 Ok(lifted) => {
                     match lifted {
@@ -2426,8 +2444,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
         }
 
         MissionCommand::Kill { id } => {
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
             match nunki::gesture::kill(project, &id, engine) {
                 Ok(_) => {
                     println!("killed    nothing was waited for");
@@ -2755,8 +2772,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
             // whatever the agent is doing.
             if cancel {
                 let why = because.as_deref().unwrap_or_default();
-                let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                    std::sync::Arc::new(nunki::engine::docker::Docker::real());
+                let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
                 let paths = nunki::mission::dir::Paths::of(&project.hq_root, &id);
                 let who = nunki::human::me(&project.nunki_home(), Some(&project.root)).addressed();
                 return match nunki::mutants::cancel_and_say(
@@ -2785,8 +2801,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
             }
             if let Ok(state) = nunki::state::Store::open(&project.hq_root).and_then(|s| s.load(&id))
             {
-                let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                    std::sync::Arc::new(nunki::engine::docker::Docker::real());
+                let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
                 if let Err(e) = nunki::verify::refuse_while_running(
                     project,
                     engine,
@@ -2804,8 +2819,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                 .first()
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| "rust".to_string());
-            let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                std::sync::Arc::new(nunki::engine::docker::Docker::real());
+            let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
             let paths = nunki::mission::dir::Paths::of(&project.hq_root, &id);
             match nunki::mutants::campaign(
                 project,
@@ -2968,8 +2982,7 @@ fn mission(project: &Project, command: MissionCommand) -> ExitCode {
                 coder_head: coder_head.as_deref(),
             };
             let played = {
-                let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-                    std::sync::Arc::new(nunki::engine::docker::Docker::real());
+                let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
                 let stack = project
                     .config
                     .stacks
@@ -3576,8 +3589,7 @@ fn harness_for(
     slot: &str,
     session: Option<&str>,
 ) -> nunki::harness::claude_code::ClaudeCode {
-    let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-        std::sync::Arc::new(nunki::engine::docker::Docker::real());
+    let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
     let file = nunki::run::profile_path(project, slot);
     // The nunki session's, not the `session` above — that one is the
     // harness run's.
@@ -3600,8 +3612,7 @@ fn mutants_outside_missions(
     project: &nunki::project::Project,
     command: MutantsCommand,
 ) -> ExitCode {
-    let engine: std::sync::Arc<dyn nunki::engine::Engine> =
-        std::sync::Arc::new(nunki::engine::docker::Docker::real());
+    let engine: std::sync::Arc<dyn nunki::engine::Engine> = engine_for(project);
     match command {
         MutantsCommand::Run {
             slot,
@@ -3834,4 +3845,14 @@ fn debt(
             }
         },
     }
+}
+
+/// The engine every verb about `project` is given: Docker, with every call
+/// about a slot sent to the engine that slot was lifted on
+/// (`nunki::engine::routed`), whatever the docker CLI's context says by then.
+fn engine_for(project: &Project) -> std::sync::Arc<dyn nunki::engine::Engine> {
+    nunki::engine::routed::for_project(
+        project,
+        std::sync::Arc::new(nunki::engine::docker::Docker::real()),
+    )
 }

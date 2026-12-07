@@ -226,7 +226,7 @@ fn handed_from_the_coder_to(to: Holder) {
     let project = project(dir.path());
     let slot = mission_slot(&project);
     let coder = holder("m1", "0123abcd4567", Role::Coder);
-    assert!(hand_tree(&project, &slot, &coder).unwrap());
+    assert!(hand_tree(&project, &slot, &coder).unwrap() == Some(Vec::new()));
 
     let left = coder_leaves_behind(&slot, dir.path());
     the_plant_is_live(&slot, &left);
@@ -236,7 +236,7 @@ fn handed_from_the_coder_to(to: Holder) {
         .unwrap();
 
     assert!(
-        hand_tree(&project, &slot, &to).unwrap(),
+        hand_tree(&project, &slot, &to).unwrap() == Some(Vec::new()),
         "the tree was not handed on"
     );
     nothing_is_left(&slot, &left, &head);
@@ -280,7 +280,10 @@ fn nothing_another_role_leaves_reaches_the_coder_it_hands_back_to() {
         .head()
         .unwrap();
 
-    assert!(hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap());
+    assert!(
+        hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap()
+            == Some(Vec::new())
+    );
     nothing_is_left(&slot, &left, &head);
 }
 
@@ -293,7 +296,7 @@ fn a_coders_uncommitted_work_survives_its_own_relaunch() {
     let project = project(dir.path());
     let slot = mission_slot(&project);
     let coder = holder("m1", "0123abcd4567", Role::Coder);
-    assert!(hand_tree(&project, &slot, &coder).unwrap());
+    assert!(hand_tree(&project, &slot, &coder).unwrap() == Some(Vec::new()));
 
     std::fs::write(slot.tree.join("README.md"), "one, and more\n").unwrap();
     std::fs::write(slot.tree.join("notes.md"), "half done\n").unwrap();
@@ -301,7 +304,7 @@ fn a_coders_uncommitted_work_survives_its_own_relaunch() {
     std::fs::write(slot.tree.join("target/cache"), "warm\n").unwrap();
 
     assert!(
-        !hand_tree(&project, &slot, &coder).unwrap(),
+        hand_tree(&project, &slot, &coder).unwrap().is_none(),
         "a relaunch was handled as a handover"
     );
     assert_eq!(
@@ -322,7 +325,10 @@ fn a_missions_first_run_finds_the_tree_at_its_commit() {
     std::fs::write(slot.tree.join("leftover.txt"), "from before\n").unwrap();
     assert!(!handed_path(&project, "one").exists());
 
-    assert!(hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap());
+    assert!(
+        hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap()
+            == Some(Vec::new())
+    );
     assert!(!slot.tree.join("leftover.txt").exists());
     assert_eq!(
         std::fs::read_to_string(handed_path(&project, "one")).unwrap(),
@@ -796,10 +802,16 @@ fn nothing_a_coder_leaves_in_the_git_directory_reaches_the_next_role() {
         let dir = tempfile::tempdir().unwrap();
         let project = project(dir.path());
         let slot = mission_slot(&project);
-        assert!(hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap());
+        assert!(
+            hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap()
+                == Some(Vec::new())
+        );
         let planted = coder_leaves_in_the_git_directory(&slot, dir.path());
 
-        assert!(hand_tree(&project, &slot, &to).unwrap(), "{to:?}");
+        assert!(
+            hand_tree(&project, &slot, &to).unwrap() == Some(Vec::new()),
+            "{to:?}"
+        );
 
         the_next_git_sees_only_the_commit(&slot, &planted);
     }
@@ -866,7 +878,7 @@ fn a_coders_rebase_in_progress_survives_its_own_relaunch() {
     let project = project(dir.path());
     let slot = mission_slot(&project);
     let coder = holder("m1", "0123abcd4567", Role::Coder);
-    assert!(hand_tree(&project, &slot, &coder).unwrap());
+    assert!(hand_tree(&project, &slot, &coder).unwrap() == Some(Vec::new()));
     let rebase = slot.tree.join(".git/rebase-merge");
     std::fs::create_dir_all(&rebase).unwrap();
     std::fs::write(rebase.join("interactive"), "").unwrap();
@@ -881,7 +893,7 @@ fn a_coders_rebase_in_progress_survives_its_own_relaunch() {
             .contains("rebase")
     );
 
-    assert!(!hand_tree(&project, &slot, &coder).unwrap());
+    assert!(hand_tree(&project, &slot, &coder).unwrap().is_none());
 
     assert!(rebase.join("git-rebase-todo").is_file());
     assert!(
@@ -962,4 +974,360 @@ fn the_handed_configuration_carries_the_mirrors_filesystem_booleans() {
             );
         }
     }
+}
+
+/// What is beside the slot's mirror, by name: where a handover sets aside
+/// the git directory it replaces.
+fn beside_the_mirror(slot: &Slot) -> Vec<String> {
+    let dir = nunki::git::mirror_of(&slot.tree);
+    names(dir.parent().unwrap())
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A directory its owner cannot write, left in the slot's `.git` by an
+/// agent (`chmod 0500` on `refs/x`, holding a file), used to make the old
+/// git directory impossible to remove: the first handover failed, and left
+/// `<slot>.old-*` beside the mirror. Now the owner is given write
+/// permission first, the handover succeeds, and nothing is left beside the
+/// mirror.
+#[test]
+fn a_directory_its_owner_cannot_write_in_the_git_directory_does_not_stop_the_handover() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    let locked = slot.tree.join(".git/refs/x");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(
+        locked.join("held"),
+        "0000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    chmod(&locked, 0o500);
+    // The planting is live: its owner cannot remove what it holds.
+    assert!(
+        std::fs::remove_file(locked.join("held")).is_err(),
+        "the directory is writable anyway: running as root proves nothing here"
+    );
+
+    let left = hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+
+    assert_eq!(left, Some(Vec::new()));
+    assert!(!slot.tree.join(".git/refs/x").exists());
+    assert_eq!(beside_the_mirror(&slot), ["one"]);
+}
+
+/// The old git directory is opened up without following anything: a link
+/// in it to a directory outside the slot leaves that directory, and its
+/// own locked directory, exactly as they were.
+#[test]
+fn opening_up_the_old_git_directory_follows_no_link_out_of_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    let outside = dir.path().join("outside");
+    let inner = outside.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("kept"), "kept\n").unwrap();
+    chmod(&inner, 0o500);
+    chmod(&outside, 0o500);
+    std::os::unix::fs::symlink(&outside, slot.tree.join(".git/refs/out")).unwrap();
+    std::fs::create_dir_all(slot.tree.join(".git/refs/x")).unwrap();
+    chmod(&slot.tree.join(".git/refs/x"), 0o500);
+
+    let left = hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+
+    assert_eq!(left, Some(Vec::new()));
+    assert!(!slot.tree.join(".git/refs/out").exists());
+    assert_eq!(
+        mode(&outside),
+        0o500,
+        "nunki changed a directory outside the slot"
+    );
+    assert_eq!(mode(&inner), 0o500, "nunki followed the link down");
+    assert_eq!(
+        std::fs::read_to_string(inner.join("kept")).unwrap(),
+        "kept\n"
+    );
+    chmod(&outside, 0o700);
+    chmod(&inner, 0o700);
+}
+
+/// What an earlier handover set aside and could not remove goes at the
+/// next one, locked directories and all — and only names of exactly that
+/// shape, of exactly that slot.
+#[test]
+fn a_handover_removes_what_an_earlier_one_left_beside_the_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    let mirrors = nunki::git::mirror_of(&slot.tree)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    for name in ["one.old-12-0-345", "one.gitdir-12-1-345"] {
+        let locked = mirrors.join(name).join("refs/x");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("held"), "x\n").unwrap();
+        chmod(&locked, 0o500);
+    }
+    std::fs::write(mirrors.join("one.old-12-2-345"), "a file\n").unwrap();
+    let kept = [
+        "one.old-12-0",
+        "one.old-a-b-c",
+        "one.old-1-2-3-4",
+        "one.oldx-1-2-3",
+        "one.mirror-1-2-3",
+        "two.old-1-2-3",
+        "one-two.old-1-2-3",
+    ];
+    for name in kept {
+        std::fs::create_dir_all(mirrors.join(name)).unwrap();
+    }
+
+    let left = hand_tree(&project, &slot, &holder("m1", "0123abcd4567", Role::Coder)).unwrap();
+
+    assert_eq!(left, Some(Vec::new()));
+    let mut expected: Vec<String> = kept.iter().map(|k| k.to_string()).collect();
+    expected.push("one".to_string());
+    expected.sort();
+    assert_eq!(beside_the_mirror(&slot), expected);
+}
+
+/// A link an agent left in the object store (`objects/ab -> /some/dir`):
+/// the handover still refuses, follows nothing, and names the link and the
+/// command that recovers the slot. Before, nothing recovered it — `slot
+/// reset` read the slot first and met the same refusal. Now that command
+/// removes the link itself, the next handover succeeds, and what the link
+/// pointed at is untouched. The link is planted after a commit: a handover
+/// reads the object store only when the slot's refs moved since the last.
+#[test]
+fn a_link_in_the_object_store_is_refused_and_slot_reset_recovers_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+    // A commit first, as a run makes one: the slot's refs move, so the
+    // handover reads its object store. Before the link, so that the commit
+    // writes nothing through it.
+    let committed = commit_in(&slot.tree);
+    assert!(committed.status.success(), "{committed:?}");
+    let link = free_fan_out(&slot.tree.join(".git/objects"));
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let coder = holder("m1", "0123abcd4567", Role::Coder);
+
+    let err = hand_tree(&project, &slot, &coder).unwrap_err().to_string();
+    assert!(err.contains(&link.display().to_string()), "{err}");
+    assert!(err.contains("neither a file nor a directory"), "{err}");
+    assert!(err.contains("`nunki slot reset one`"), "{err}");
+    assert!(std::fs::symlink_metadata(&link).is_ok());
+
+    // Mid-mission, the slot holds a commit the project does not have yet,
+    // and the reset refuses for it, as SPEC 3.3 has it. The link is gone
+    // all the same, and the refusal says so.
+    let refused = nunki::slot::reset(
+        &project,
+        "one",
+        &nunki::engine::fake::FakeEngine::default(),
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, nunki::slot::SlotError::Unfetched { .. }),
+        "{refused}"
+    );
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("Before refusing, the reset removed"),
+        "{refused}"
+    );
+    assert!(refused.contains(&link.display().to_string()), "{refused}");
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert!(std::fs::symlink_metadata(&link).is_err());
+
+    assert_eq!(
+        hand_tree(&project, &slot, &coder).unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(names(&outside), ["kept"]);
+}
+
+/// A reset that goes through says what it removed from the object store,
+/// and leaves what a link pointed at alone. A slot whose object store holds
+/// nothing of the kind is reset as it always was, and says nothing of it.
+#[test]
+fn a_reset_removes_a_link_from_the_object_store_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let slot = mission_slot(&project);
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let clean = nunki::slot::reset(&project, "one", &engine, false).unwrap();
+    assert!(clean.unplanted.is_empty());
+
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+    let pack = slot.tree.join(".git/objects/pack");
+    let fan_out = free_fan_out(&slot.tree.join(".git/objects"));
+    std::os::unix::fs::symlink(&outside, &fan_out).unwrap();
+    std::os::unix::fs::symlink(&outside, pack.join("pack-x.idx")).unwrap();
+    let fifo = pack.join("pack-y.pack");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
+
+    let mut expected = vec![fan_out.clone(), pack.join("pack-x.idx"), fifo];
+    expected.sort();
+    assert_eq!(reset.unplanted, expected);
+    for removed in &expected {
+        assert!(std::fs::symlink_metadata(removed).is_err(), "{removed:?}");
+    }
+    assert_eq!(names(&outside), ["kept"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "kept\n"
+    );
+    assert!(nunki::git::SlotGit::open(&slot.tree).is_ok());
+}
+
+/// The recovery a planted link's refusal names holds whatever an agent puts
+/// beside the link: with a thousand directories in the object store, the
+/// walk that removes it no longer holds a descriptor for each directory
+/// waiting its turn, and succeeds in a process limited to 64. It used to
+/// fail there with "Too many open files", and the slot stayed blocked.
+///
+/// The limit is the child's own: this test runs itself again, by name,
+/// under `ulimit -n 64`, and the child does the walk.
+#[test]
+fn a_planted_link_among_a_thousand_directories_is_removed_under_a_small_descriptor_limit() {
+    const CHILD: &str = "NUNKI_UNPLANT_UNDER_A_LIMIT";
+    const NAME: &str =
+        "a_planted_link_among_a_thousand_directories_is_removed_under_a_small_descriptor_limit";
+    if let Ok(tree) = std::env::var(CHILD) {
+        let removed = nunki::git::unplant_objects(Path::new(&tree)).unwrap();
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("slot");
+    let objects = tree.join(".git/objects");
+    for n in 0..1000 {
+        std::fs::create_dir_all(objects.join(format!("d{n:04}"))).unwrap();
+    }
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+    let link = objects.join("d0500/ab");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("ulimit -n 64 && exec \"$0\" \"$1\" --exact --test-threads=1 --nocapture")
+        .arg(std::env::current_exe().unwrap())
+        .arg(NAME)
+        .env(CHILD, &tree)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran nothing: {said}");
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert_eq!(names(&outside), ["kept"]);
+}
+
+/// Where to plant a link the way an agent would, among the object store's
+/// fan-out directories: the first two-hex name the store does not hold.
+/// Never a fixed one: a commit whose id starts with it makes that directory,
+/// and the plant then fails on "File exists" — measured, once in a few
+/// hundred runs, when a mutation campaign's run met an `ab…` commit.
+fn free_fan_out(objects: &Path) -> PathBuf {
+    (0..=255u8)
+        .map(|n| objects.join(format!("{n:02x}")))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .expect("a store of 256 fan-out directories leaves none to plant in")
+}
+
+/// The name a link is planted under is one the store does not hold, so a
+/// commit that happened to make `ab/` cannot fail the plant.
+#[test]
+fn a_link_is_planted_under_a_fan_out_name_the_store_does_not_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let objects = dir.path().join("objects");
+    for held in ["00", "01", "ab"] {
+        std::fs::create_dir_all(objects.join(held)).unwrap();
+    }
+    assert_eq!(free_fan_out(&objects), objects.join("02"));
+}
+
+/// What `nunki slot reset` runs first, asked directly: on an object store
+/// with a planted link, the link is gone afterwards, what it pointed at is
+/// untouched, and the link's own path is what comes back. A store holding
+/// only files and directories is left exactly as it was, and nothing is
+/// said removed.
+#[test]
+fn unplanting_removes_a_planted_link_itself_and_returns_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("slot");
+    let objects = tree.join(".git/objects");
+    std::fs::create_dir_all(objects.join("pack")).unwrap();
+    std::fs::create_dir_all(objects.join("00")).unwrap();
+    std::fs::write(objects.join("00/1234"), "an object\n").unwrap();
+    let outside = dir.path().join("some-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "kept\n").unwrap();
+
+    assert_eq!(
+        nunki::git::unplant_objects(&tree).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(names(&objects), ["00", "pack"]);
+
+    let link = free_fan_out(&objects);
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(
+        nunki::git::unplant_objects(&tree).unwrap(),
+        std::slice::from_ref(&link)
+    );
+    assert!(
+        std::fs::symlink_metadata(&link).is_err(),
+        "the link is still there"
+    );
+    assert_eq!(names(&outside), ["kept"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(objects.join("00/1234")).unwrap(),
+        "an object\n"
+    );
 }

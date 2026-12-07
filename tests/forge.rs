@@ -182,6 +182,96 @@ fn a_github_remote_names_its_forge_and_repository_and_any_other_names_none() {
     }
 }
 
+/// Each of the three forms git writes a remote in names GitHub when its host
+/// is `github.com` or `ssh.github.com`, in any case, with or without a user,
+/// a port or `.git`.
+#[test]
+fn a_remote_on_github_is_read_from_its_own_syntax_in_every_form() {
+    for remote in [
+        "git@github.com:acme/app.git",
+        "github.com:acme/app",
+        "git@GitHub.COM:acme/app.git",
+        "git@ssh.github.com:acme/app.git",
+        "ssh://git@github.com/acme/app.git",
+        "ssh://github.com/acme/app",
+        "ssh://git@ssh.github.com:443/acme/app.git",
+        "ssh://git@github.com:22/acme/app/",
+        "https://github.com/acme/app.git",
+        "https://github.com:443/acme/app",
+        common::with_userinfo("https", "x-access-token:secret", "github.com/acme/app.git").as_str(),
+        "https://token@GITHUB.com/acme/app",
+        "HTTPS://github.com/acme/app.git",
+    ] {
+        let (forge, repo) = forge::of_remote(remote).unwrap_or_else(|| panic!("{remote}"));
+        assert_eq!(forge.name(), "GitHub", "{remote}");
+        assert_eq!(
+            repo,
+            Repo {
+                owner: "acme".into(),
+                name: "app".into()
+            },
+            "{remote}"
+        );
+    }
+}
+
+/// A remote whose host only holds `github.com` somewhere is not on GitHub:
+/// the host is read from the remote's syntax and compared whole, so a look-
+/// alike host, a subdomain, a path segment or userinfo never names GitHub.
+#[test]
+fn a_remote_that_only_mentions_github_is_refused() {
+    for remote in [
+        "git@notgithub.com:o/r.git",
+        "https://notgithub.com/o/r.git",
+        "https://gitlab.example.org/g/github.com/o/r.git",
+        "git@gitlab.example.org:github.com/o/r.git",
+        "https://github.com.example.org/o/r.git",
+        "git@github.com.example.org:o/r.git",
+        "https://www.github.com/o/r.git",
+        "ssh://git@www.github.com/o/r.git",
+        "https://github.com@evil.example.org/o/r.git",
+        "ssh://github.com@evil.example.org/o/r.git",
+        "https://evil.example.org/github.com:o/r",
+        "https://github.com./o/r.git",
+        "git://github.com/o/r.git",
+        "http://github.com/o/r.git",
+        "/srv/github.com/o/r.git",
+        "./github.com:o/r",
+    ] {
+        assert!(forge::of_remote(remote).is_none(), "{remote}");
+    }
+}
+
+/// What nunki prints of a remote: a URL with a scheme without its userinfo
+/// — the human's credential, a password or a lone token — and a scp-like
+/// remote as written, its `git@` being the SSH user.
+#[test]
+fn a_remote_is_shown_without_the_credential_a_url_can_carry() {
+    for (remote, shown) in [
+        (
+            common::with_userinfo("https", "user:ghp_secret", "gitlab.example.org/o/r.git")
+                .as_str(),
+            "https://gitlab.example.org/o/r.git",
+        ),
+        (
+            "https://ghp_secret@gitlab.example.org/o/r.git",
+            "https://gitlab.example.org/o/r.git",
+        ),
+        (
+            common::with_userinfo("ssh", "git:ghp_secret", "gitlab.example.org:2222/o/r.git")
+                .as_str(),
+            "ssh://gitlab.example.org:2222/o/r.git",
+        ),
+        (
+            "git@gitlab.example.org:o/r.git",
+            "git@gitlab.example.org:o/r.git",
+        ),
+        ("/srv/git/r.git", "/srv/git/r.git"),
+    ] {
+        assert_eq!(forge::remote::shown(remote), shown, "{remote}");
+    }
+}
+
 /// The address a human opens the pull request at when `nunki` could not: the
 /// forge's own, worked out from the repository it named.
 #[test]

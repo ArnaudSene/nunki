@@ -265,6 +265,42 @@ pub enum RunError {
     NotApprovedAtStart(Box<UnapprovedAtStart>),
     #[error("{0} is not a profile nunki can read back ({1}) — the next launch writes it again")]
     ProfileUnreadable(PathBuf, String),
+    /// The project's `<base>` is strictly behind `origin/<base>` as last
+    /// fetched: a mission started now would start from an old base. Boxed,
+    /// as [`RunError::NotApprovedAtStart`] is, for the size of what it says.
+    #[error("{0}")]
+    BaseBehind(Box<BaseBehind>),
+}
+
+/// A mission refused at its start because the project's base is behind
+/// `origin/<base>`: what [`RunError::BaseBehind`] says.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "mission {id} was not started: the project's {base} is at {}, {behind} commit(s) \
+     behind origin/{base} at {}, as the project last fetched it, and the mission would start \
+     from the old base. `{how}` in {root} brings {base} up to date (nunki fetches \
+     nothing), then `nunki mission start {id} --slot {slot}` starts it. Nothing was launched \
+     or recorded",
+    short(local),
+    short(remote),
+    root = root.display()
+)]
+pub struct BaseBehind {
+    pub id: String,
+    pub slot: String,
+    pub base: String,
+    pub local: String,
+    pub remote: String,
+    pub behind: u64,
+    pub root: PathBuf,
+    /// The command that brings `base` up to date: `git pull` when it is
+    /// checked out, `git fetch origin <base>:<base>` otherwise.
+    pub how: String,
+}
+
+/// A commit, as a line a human reads names it.
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 /// A mission whose integrator or security agent would find the project's
@@ -410,6 +446,13 @@ pub struct Started {
     /// The slot's base branch, brought to the project's base when the
     /// mission's branch was made ([`branch`]).
     pub base: Option<git::Brought>,
+    /// How the project's own base stood against `origin/<base>` when the
+    /// mission started ([`base_not_behind`]), for `mission start` to say.
+    pub compared: git::AgainstOrigin,
+    /// What the handover of the tree set aside and could not remove.
+    pub gitdir_left: Vec<git::Leftover>,
+    /// Why the slot was lifted without its engine recorded, when it was.
+    pub unpinned: Option<String>,
 }
 
 /// Start the mission's first run: the coder, on its first lot.
@@ -434,6 +477,9 @@ pub fn start(
     // bounds or the lots (SPEC 4.1).
     let header = mission_dir::read_header(&project.hq_root, id)?;
     let paths = Paths::of(&project.hq_root, id);
+
+    // Before the slot is branched: a refusal here leaves everything as it was.
+    let compared = base_not_behind(project, id, &slot.name, &header.base)?;
 
     let brought = approved_at_start(project, id, slot, &header)?;
 
@@ -494,7 +540,103 @@ pub fn start(
         state,
         // When the check above made the branch, the launch found it made.
         base: brought.or(launched.base),
+        compared,
+        gitdir_left: launched.gitdir_left,
+        unpinned: launched.unpinned,
     })
+}
+
+/// Refuse to start a mission from a base the project's own remote-tracking
+/// ref has moved past (SPEC 4.2, "Une mission part d'une base fraîche").
+///
+/// The slot branches from the project's local `<base>` ([`branch`]). On
+/// 2026-12-04 that was three merges behind `origin/dev`, `mission start`
+/// said the slot's `dev` was already the project's — true, and beside the
+/// point — and the mission started on the old base.
+///
+/// Compared as the project last fetched it ([`git::against_origin`]):
+/// `nunki` does not write into the project's repository and does not reach
+/// the network. Only strictly behind refuses. Ahead or diverged is work the
+/// human has not pushed, and starting from it is their call; no remote, or
+/// nothing fetched, is a project with nothing to compare against. Those
+/// start, and [`compared_said`] says which.
+pub fn base_not_behind(
+    project: &Project,
+    id: &str,
+    slot: &str,
+    base: &str,
+) -> Result<git::AgainstOrigin, RunError> {
+    match git::against_origin(&project.root, base) {
+        git::AgainstOrigin::Behind {
+            local,
+            remote,
+            behind,
+        } => {
+            let checked_out = git::current_branch(&project.root).is_ok_and(|b| b == base);
+            let how = if checked_out {
+                "git pull".to_string()
+            } else {
+                format!("git fetch origin {base}:{base}")
+            };
+            Err(RunError::BaseBehind(Box::new(BaseBehind {
+                id: id.to_string(),
+                slot: slot.to_string(),
+                base: base.to_string(),
+                local,
+                remote,
+                behind,
+                root: project.root.clone(),
+                how,
+            })))
+        }
+        compared => Ok(compared),
+    }
+}
+
+/// What `nunki mission start` says of the project's base against
+/// `origin/<base>`, in one line.
+pub fn compared_said(base: &str, compared: &git::AgainstOrigin) -> String {
+    match compared {
+        git::AgainstOrigin::Level { at } => format!(
+            "the project's {base} is origin/{base}'s, {}, as last fetched",
+            short(at)
+        ),
+        git::AgainstOrigin::Behind {
+            local,
+            remote,
+            behind,
+        } => format!(
+            "the project's {base}, {}, is {behind} commit(s) behind origin/{base}, {}, as last \
+             fetched",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Ahead {
+            local,
+            remote,
+            ahead,
+        } => format!(
+            "the project's {base}, {}, is {ahead} commit(s) ahead of origin/{base}, {}, as last \
+             fetched: the mission starts from the project's",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Diverged {
+            local,
+            remote,
+            ahead,
+            behind,
+        } => format!(
+            "the project's {base}, {}, and origin/{base}, {}, have diverged, {ahead} and \
+             {behind} commit(s) apart as last fetched: the mission starts from the project's",
+            short(local),
+            short(remote)
+        ),
+        git::AgainstOrigin::Uncompared { why } => format!(
+            "nunki could not compare the project's {base} with origin/{base} ({why}): the \
+             mission starts from the project's"
+        ),
+    }
 }
 
 /// Refuse to start a mission whose integrator or security agent would find
@@ -663,6 +805,12 @@ pub struct Launched {
     /// the mission's branch ([`branch`]): `None` on every launch after the
     /// first.
     pub base: Option<git::Brought>,
+    /// What the handover of the tree set aside and could not remove
+    /// ([`hand_tree`]): warnings, said and not acted on.
+    pub gitdir_left: Vec<git::Leftover>,
+    /// Why the slot was lifted without its engine recorded, when it was
+    /// ([`crate::engine::routed::unpinned`]): said once, at the launch.
+    pub unpinned: Option<String>,
 }
 
 /// End the mutation campaign this launch is about to kill, and say since
@@ -811,7 +959,10 @@ impl Holder {
 /// rebuild its git directory from the mirror, holding only the mission's
 /// branch at the commit handed on and the base's tip as nunki fetched it
 /// ([`git::SlotGit::rebuild_gitdir`]), then bring the tree to exactly that
-/// commit ([`git::SlotGit::reset_hard`]). Returns whether it did.
+/// commit ([`git::SlotGit::reset_hard`]). Returns `None` when the tree
+/// was already `to`'s and nothing was done, and otherwise what the rebuild
+/// set aside and could not remove ([`git::Leftover`]): a warning to say,
+/// not a failure.
 ///
 /// Nothing a run leaves in the slot's tree, outside the commit it hands on,
 /// may reach a run of another role or of another mission. That covers:
@@ -835,20 +986,24 @@ impl Holder {
 /// container mounts. It is written only once the tree is handed: a
 /// handover that failed is played again at the next launch. A missing or
 /// unreadable record is read as someone else.
-pub fn hand_tree(project: &Project, slot: &Slot, to: &Holder) -> Result<bool, RunError> {
+pub fn hand_tree(
+    project: &Project,
+    slot: &Slot,
+    to: &Holder,
+) -> Result<Option<Vec<git::Leftover>>, RunError> {
     let record = handed_path(project, &slot.name);
     let said = to.line();
     if std::fs::read_to_string(&record).is_ok_and(|r| r == said) {
-        return Ok(false);
+        return Ok(None);
     }
     let repo = git::SlotGit::open(&slot.tree)?;
-    repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
+    let left = repo.rebuild_gitdir(&to.branch, &to.base, &project.root)?;
     repo.reset_hard()?;
     if let Some(dir) = record.parent() {
         std::fs::create_dir_all(dir).map_err(|e| RunError::Io(dir.to_path_buf(), e))?;
     }
     std::fs::write(&record, said).map_err(|e| RunError::Io(record.clone(), e))?;
-    Ok(true)
+    Ok(Some(left))
 }
 
 /// Where the HQ records who a slot's tree was last handed to ([`hand_tree`]).
@@ -891,7 +1046,7 @@ pub fn switch_then_serve(
     continues: bool,
     serving: &Serving,
     handed_to: Option<&Holder>,
-) -> Result<(), RunError> {
+) -> Result<Vec<git::Leftover>, RunError> {
     let file = profile_path(project, &slot.name);
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     switch_and_empty(
@@ -905,8 +1060,9 @@ pub fn switch_then_serve(
     )?;
     // The tree, handed on: no container that can write it is up any more,
     // and nothing has read it yet ([`hand_tree`]).
+    let mut left = Vec::new();
     if let Some(to) = handed_to {
-        hand_tree(project, slot, to)?;
+        left = hand_tree(project, slot, to)?.unwrap_or_default();
     }
     image_serves(
         project,
@@ -914,7 +1070,8 @@ pub fn switch_then_serve(
         serving.stack,
         serving.engine_bin,
         serving.image,
-    )
+    )?;
+    Ok(left)
 }
 
 /// Lift the role's profile and launch its run, on a slot whose lock the
@@ -1034,7 +1191,7 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     // again: until that container was removed, a process left in it could
     // write the file back. And only then the image against what the slot's
     // tree pins: until then, the same process could write that tree too.
-    switch_then_serve(
+    let gitdir_left = switch_then_serve(
         engine.as_ref(),
         project,
         slot,
@@ -1076,6 +1233,8 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
     seed_writable(slot, &writable)?;
 
     lift(engine.as_ref(), project, &file, &compose_project, &plan)?;
+    // Lifted where nothing could be recorded: said once, at this launch.
+    let unpinned = crate::engine::routed::unpinned(project, &compose_project, engine.as_ref());
     // And the ownership of that volume comes from the **image**, not from the
     // tree: an image built before the stack declared this directory yields a
     // root-owned volume, silently, and the first build inside the container
@@ -1148,6 +1307,8 @@ pub fn launch(l: &Launching) -> Result<Launched, RunError> {
         campaign_ended,
         ports_dropped,
         base,
+        gitdir_left,
+        unpinned,
     })
 }
 
@@ -1312,7 +1473,7 @@ fn take_down_and_up(
     lifts: std::collections::BTreeSet<String>,
 ) -> Result<Vec<String>, RunError> {
     if !stale.is_empty() {
-        engine.remove(&stale)?;
+        engine.remove(compose_project, &stale)?;
     }
     let kept: Vec<crate::engine::Container> = listed
         .into_iter()
@@ -1362,11 +1523,12 @@ pub fn not_started(
         if container.digest.is_none() || !before.iter().any(|b| b.service == container.service) {
             continue;
         }
-        if let crate::engine::Liveness::Exited(code) = engine.liveness(&container.id).ok()?
+        if let crate::engine::Liveness::Exited(code) =
+            engine.liveness(compose_project, &container.id).ok()?
             && code != 0
         {
             stuck.push(Stuck {
-                removal: engine.removal(&container.id).display(),
+                removal: engine.removal(compose_project, &container.id).display(),
                 service: container.service,
                 container: container.id,
                 code,

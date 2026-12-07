@@ -702,6 +702,7 @@ fn live_a_campaign_is_stopped_whole_in_its_container() {
     let compose_project =
         nunki::compose::project_name("11111111-2222-4333-8444-555555555555", "stopwhole").unwrap();
     let _ = engine.down(&profile, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&profile], &compose_project);
     engine.up(&profile, &compose_project).unwrap();
 
     // `ps` is not there: the stop below cannot have leaned on it.
@@ -778,7 +779,7 @@ fn live_a_campaign_is_stopped_whole_in_its_container() {
     let before = std::fs::metadata(&grown).map(|m| m.len()).unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_secs(2));
     let after = std::fs::metadata(&grown).map(|m| m.len()).unwrap_or(0);
-    engine.down(&profile, &compose_project, true).unwrap();
+    down.now().unwrap();
 
     assert_eq!(ps.stdout.trim(), "none", "the image ships procps: {ps:?}");
     assert!(started > 0, "the stand-in campaign never wrote");
@@ -871,6 +872,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         std::sync::Arc::new(nunki::engine::docker::Docker::real());
     let compose_project = nunki::compose::project_name(&project.session(), &slot.name).unwrap();
     let _ = engine.down(&profile, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&profile], &compose_project);
     engine.up(&profile, &compose_project).unwrap();
 
     let fingerprint = "killedscript1234";
@@ -968,7 +970,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
     std::thread::sleep(std::time::Duration::from_secs(2));
     let after = std::fs::metadata(&grown).map(|m| m.len()).unwrap_or(0);
     let filed = mutants::read_running(&project.hq_root, &slot.name).unwrap();
-    engine.down(&profile, &compose_project, true).unwrap();
+    down.now().unwrap();
 
     assert!(started > 0, "the stand-in campaign never wrote");
     assert!(killed.ok(), "the script could not be killed: {killed:?}");
@@ -1100,6 +1102,7 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
         std::sync::Arc::new(nunki::engine::docker::Docker::real());
     let compose_project = nunki::compose::project_name(&project.session(), &slot.name).unwrap();
     let _ = engine.down(&file, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&file], &compose_project);
     engine.up(&file, &compose_project).unwrap();
 
     let mission = dir.path().join("mission");
@@ -1216,7 +1219,7 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
     }
     assert_eq!(mutants::read(&mission).unwrap().unwrap().survivors.len(), 2);
 
-    engine.down(&file, &compose_project, true).unwrap();
+    down.now().unwrap();
 }
 
 /// The HQ's ruling is a verb, not an invitation to hand-edit JSON: the one

@@ -59,7 +59,9 @@ pub enum PushError {
     #[error("{0}. Nothing was fetched and nothing was pushed")]
     TokenRefused(String),
     /// The remote is not on GitHub (SPEC 4.2, `nunki push`): the project's
-    /// token is a GitHub token, and nothing else may carry the push.
+    /// token is a GitHub token, and nothing else may carry the push. Holds
+    /// the remote as [`crate::forge::remote::shown`] prints it: without the
+    /// userinfo of a URL, which can be the human's credential.
     #[error(
         "the remote `{REMOTE}` is {0}, on a forge nunki has no adapter for: nunki pushes only \
          to the GitHub repository a remote names, over HTTPS, with the project's token — \
@@ -483,7 +485,7 @@ pub fn push_to(
     // project's token could push to.
     let remote = remote_url(project)?;
     let Some((forge, repo)) = crate::forge::of_remote_at(&remote, &at.api) else {
-        return Err(PushError::NotOnGitHub(remote.trim().to_string()));
+        return Err(PushError::NotOnGitHub(crate::forge::remote::shown(&remote)));
     };
     let pushed_to = crate::forge::git::url(&at.git, &repo)?;
 
@@ -1116,14 +1118,28 @@ pub fn with_overrides(body: &str, overrides: &[crate::mission::flow::Override]) 
 }
 
 /// What `nunki push` kept off the forge: the security agent's report and
-/// findings, while they are lifted and not fixed (`security_findings` in
-/// `nunki.yaml`). The Security section `nunki` wrote says how many there
-/// are, and nothing else of them.
+/// findings, once they are lifted — accepted, or fixed after the last round
+/// and checked (`security_findings` in `nunki.yaml`). The Security section
+/// `nunki` wrote says how many there are, how they were lifted, and nothing
+/// else of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Withheld {
     /// How many findings the security verdict lists; `None` when `nunki`
     /// holds no list of them it can read.
     pub findings: Option<usize>,
+    /// The fix the lift names, when a human lifted them with `accept
+    /// --fixed-by` (#162); `None` when they were accepted and not fixed.
+    pub fixed: Option<FixedBy>,
+}
+
+/// A fix as the push says it: the commit, as the pull request names it, and
+/// who checked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedBy {
+    /// The fixing commit, shortened as the Security section names it.
+    pub commit: String,
+    /// Who checked it, as the Security section names them.
+    pub by: String,
 }
 
 /// The paragraph that stands for findings withheld, written by `nunki` from
@@ -1258,7 +1274,13 @@ fn security_section(
         (Some(_), Some(fixed)) if withhold => {
             let (note, count) = withheld_fixed_note(findings, fixed);
             parts.push(note);
-            withheld = Some(Withheld { findings: count });
+            withheld = Some(Withheld {
+                findings: count,
+                fixed: Some(FixedBy {
+                    commit: short(&fixed.commit).to_string(),
+                    by: fixed.by.clone(),
+                }),
+            });
         }
         (Some(_), Some(fixed)) => parts.push(format!(
             "The security agent attacked commit `{}` and concluded FINDINGS. They were fixed \
@@ -1272,7 +1294,10 @@ fn security_section(
         (Some(by), None) if withhold => {
             let (note, count) = withheld_note(findings, by);
             parts.push(note);
-            withheld = Some(Withheld { findings: count });
+            withheld = Some(Withheld {
+                findings: count,
+                fixed: None,
+            });
         }
         (Some(by), None) => parts.push(format!(
             "The security agent attacked commit `{}` and concluded FINDINGS. They were \
@@ -1429,21 +1454,31 @@ pub fn said(pushed: &Pushed) -> Vec<String> {
             lines.push(format!("          {}", crate::text::one_line(finding)));
         }
     }
-    // Findings accepted and not fixed are not published by
-    // default (`security_findings` in nunki.yaml): said here,
-    // with how many, so nobody wonders where the report went.
-    // The Security section nunki writes gives only the count.
+    // Lifted findings are not published by default
+    // (`security_findings` in nunki.yaml): said here, with how
+    // many and how they were lifted — the same words as the
+    // Security section nunki wrote, so the console never says
+    // "not fixed" of findings the section says were fixed.
     let withheld = pushed.withheld.as_ref();
     if let Some(w) = withheld {
         let findings = match w.findings {
             Some(n) => format!("{n} finding(s)"),
             None => "findings nunki could not count".to_string(),
         };
-        lines.push(format!(
-            "security  withheld from the pull request: the security agent's \
-             report and its {findings}, accepted and not fixed — the Security \
-             section nunki wrote says how many, and who accepted them"
-        ));
+        lines.push(match &w.fixed {
+            Some(fixed) => format!(
+                "security  withheld from the pull request: the security agent's \
+                 report and its {findings}, fixed after its last round by commit \
+                 {}, which it did not attack, and checked by {} — the Security \
+                 section nunki wrote says how many, and who checked the fix",
+                fixed.commit, fixed.by
+            ),
+            None => format!(
+                "security  withheld from the pull request: the security agent's \
+                 report and its {findings}, accepted and not fixed — the Security \
+                 section nunki wrote says how many, and who accepted them"
+            ),
+        });
     }
     match &pushed.pull_request {
         crate::push::PullRequestState::Opened(crate::forge::Opened::Created(url)) => {

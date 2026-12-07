@@ -1356,7 +1356,7 @@ fn record_base(tree: &Path) {
 fn the_local_engine_lists_no_service_and_refuses_to_remove_one() {
     let engine = LocalEngine::new(&[]);
     assert!(engine.containers("local").unwrap().is_empty());
-    match engine.remove(&["stale".to_string()]) {
+    match engine.remove("local", &["stale".to_string()]) {
         Err(nunki::engine::EngineError::Command { status, stderr, .. }) => {
             assert_eq!(status, "unsupported");
             assert!(stderr.contains("does not implement remove"), "{stderr}");

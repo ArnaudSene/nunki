@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::cli::{Cli, RealCli};
 use super::{
-    Container, Dialect, Engine, EngineError, ExecOutput, Liveness, Mounted, Netns, ProjectVolume,
-    Writer,
+    Container, Dialect, Endpoint, Engine, EngineError, ExecOutput, Liveness, Mounted, Netns,
+    ProjectVolume, Writer,
 };
 use crate::harness::spawn::CommandSpec;
 
@@ -50,7 +51,102 @@ impl Default for Config {
 pub struct Docker {
     config: Config,
     dialect: Dialect,
-    cli: Box<dyn Cli>,
+    cli: Arc<dyn Cli>,
+    /// Where every call is sent ([`Engine::at`]), or `None` for wherever the
+    /// machine's configuration points at the time of the call.
+    at: Option<Pin>,
+}
+
+/// Where a pinned adapter sends every call, and how it is recorded
+/// ([`Engine::endpoint`]).
+///
+/// Never an address stripped of what secures it. A context keeps its CA
+/// and its client certificate in the context, not in its host string, so a
+/// context is pinned by its **name**: pinned by its host, a TLS `tcp://`
+/// context would become plain, unauthenticated HTTP, and whoever answered
+/// on the path would receive the exec that carries the subscription token.
+/// An address is pinned only when its security travels with it — a socket
+/// (`unix://`, `npipe://`), whose permissions are the host's, or `ssh://`,
+/// whose keys are ssh's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pin {
+    /// A docker context, by name, and the host it resolved to when the slot
+    /// was lifted: what a later "no such container" is checked against.
+    Context { name: String, host: String },
+    /// A `DOCKER_HOST` whose security is in the address itself.
+    Host(String),
+}
+
+/// Recorded as `context:<name>@<host>`: a context's name holds no `@`.
+const CONTEXT: &str = "context:";
+/// Recorded as `host:<address>`.
+const HOST: &str = "host:";
+
+impl Pin {
+    fn parse(recorded: &str) -> Result<Pin, EngineError> {
+        let refused = |why: &str| {
+            EngineError::Unreadable(format!(
+                "{recorded:?} is not an endpoint the Docker adapter records: {why}"
+            ))
+        };
+        if let Some(rest) = recorded.strip_prefix(CONTEXT) {
+            let (name, host) = rest
+                .split_once('@')
+                .ok_or_else(|| refused("a context with no host"))?;
+            if !context_name(name) {
+                return Err(refused("not a docker context name"));
+            }
+            if host.is_empty() {
+                return Err(refused("a context with no host"));
+            }
+            return Ok(Pin::Context {
+                name: name.to_string(),
+                host: host.to_string(),
+            });
+        }
+        if let Some(host) = recorded.strip_prefix(HOST) {
+            if !secure_by_itself(host) {
+                return Err(refused(
+                    "an address whose security is not in the address is never pinned",
+                ));
+            }
+            return Ok(Pin::Host(host.to_string()));
+        }
+        Err(refused("neither a context nor an address"))
+    }
+
+    fn recorded(&self) -> String {
+        match self {
+            Pin::Context { name, host } => format!("{CONTEXT}{name}@{host}"),
+            Pin::Host(host) => format!("{HOST}{host}"),
+        }
+    }
+
+    /// How a failure names it.
+    fn said(&self) -> String {
+        match self {
+            Pin::Context { name, host } => format!("context {name} ({host})"),
+            Pin::Host(host) => host.clone(),
+        }
+    }
+}
+
+/// A name the docker CLI accepts for a context: a letter or a digit, then
+/// letters, digits, `_`, `.`, `+` or `-`. Never an option, never an `@`.
+fn context_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
+}
+
+/// An address whose security travels with it: a socket, whose permissions
+/// are the host's, or ssh, whose keys are ssh's. Not `tcp://`, whose TLS
+/// lives in the environment or in a context.
+fn secure_by_itself(host: &str) -> bool {
+    ["unix://", "npipe://", "ssh://"]
+        .iter()
+        .any(|scheme| host.starts_with(scheme))
+        && !host.contains(char::is_whitespace)
 }
 
 impl Docker {
@@ -65,7 +161,8 @@ impl Docker {
                 host_alias: "host.docker.internal".to_string(),
                 userns: None,
             },
-            cli,
+            cli: Arc::from(cli),
+            at: None,
         }
     }
 
@@ -74,13 +171,18 @@ impl Docker {
     }
 
     /// A Compose invocation as data, so a test can read it without an engine.
+    ///
+    /// Pinned to a context, it runs as `env -u DOCKER_HOST
+    /// DOCKER_CONTEXT=<name> <compose> …`: the context is named, and the
+    /// variable that could compete with it is gone, so nothing rests on the
+    /// docker CLI's precedence. `docker compose` and a standalone
+    /// `docker-compose` (`HQ_COMPOSE`) both read `DOCKER_CONTEXT`. Pinned to
+    /// an address, `DOCKER_HOST` names it and `DOCKER_CONTEXT=default` makes
+    /// the default context — the one `DOCKER_HOST` configures — the one read.
     pub fn compose_command(&self, file: &Path, project: &str, args: &[&str]) -> CommandSpec {
-        let mut words = self.config.compose.iter();
-        let program = words
-            .next()
-            .cloned()
-            .unwrap_or_else(|| "docker".to_string());
-        let mut all: Vec<String> = words.cloned().collect();
+        let mut words = self.config.compose.iter().cloned();
+        let program = words.next().unwrap_or_else(|| "docker".to_string());
+        let mut all: Vec<String> = words.collect();
         all.extend([
             "-p".to_string(),
             project.to_string(),
@@ -88,20 +190,80 @@ impl Docker {
             file.display().to_string(),
         ]);
         all.extend(args.iter().map(|a| a.to_string()));
+        let cwd = file.parent().unwrap_or(Path::new(".")).to_path_buf();
+        match &self.at {
+            Some(Pin::Context { name, .. }) => {
+                let mut wrapped = vec![
+                    "-u".to_string(),
+                    "DOCKER_HOST".to_string(),
+                    format!("DOCKER_CONTEXT={name}"),
+                    program,
+                ];
+                wrapped.extend(all);
+                CommandSpec {
+                    program: "env".to_string(),
+                    args: wrapped,
+                    cwd,
+                    env: BTreeMap::new(),
+                }
+            }
+            Some(Pin::Host(host)) => CommandSpec {
+                program,
+                args: all,
+                cwd,
+                env: BTreeMap::from([
+                    ("DOCKER_CONTEXT".to_string(), "default".to_string()),
+                    ("DOCKER_HOST".to_string(), host.clone()),
+                ]),
+            },
+            None => CommandSpec {
+                program,
+                args: all,
+                cwd,
+                env: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// The engine's own CLI, as data. Pinned, the engine is on the command
+    /// line, where a human reading a command nunki names sees it: `env -u
+    /// DOCKER_HOST docker --context <name> …` for a context, `docker --host
+    /// <address> …` for an address.
+    fn engine_command(&self, args: &[&str]) -> CommandSpec {
+        let mut words: Vec<String> = match &self.at {
+            Some(Pin::Context { name, .. }) => vec![
+                "-u".to_string(),
+                "DOCKER_HOST".to_string(),
+                self.config.engine.clone(),
+                "--context".to_string(),
+                name.clone(),
+            ],
+            Some(Pin::Host(host)) => vec!["--host".to_string(), host.clone()],
+            None => Vec::new(),
+        };
+        words.extend(args.iter().map(|a| a.to_string()));
+        let program = match &self.at {
+            Some(Pin::Context { .. }) => "env".to_string(),
+            _ => self.config.engine.clone(),
+        };
         CommandSpec {
             program,
-            args: all,
-            cwd: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            args: words,
+            cwd: PathBuf::from("."),
             env: BTreeMap::new(),
         }
     }
 
-    fn engine_command(&self, args: &[&str]) -> CommandSpec {
-        CommandSpec {
-            program: self.config.engine.clone(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-            cwd: PathBuf::from("."),
-            env: BTreeMap::new(),
+    fn failed(&self, verb: &'static str, out: &std::process::Output) -> EngineError {
+        EngineError::Command {
+            verb,
+            status: out
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signalled".to_string()),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            at: self.at.as_ref().map(Pin::said).unwrap_or_default(),
         }
     }
 
@@ -110,17 +272,58 @@ impl Docker {
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            Err(EngineError::Command {
-                verb,
-                status: out
-                    .status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signalled".to_string()),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            })
+            Err(self.failed(verb, &out))
         }
     }
+
+    /// The host the context `name` resolves to now, as the docker CLI says.
+    fn host_of_context(&self, name: &str) -> Result<String, EngineError> {
+        let out = self.run(
+            "context inspect",
+            &self.engine_command(&[
+                "context",
+                "inspect",
+                name,
+                "--format",
+                "{{.Endpoints.docker.Host}}",
+            ]),
+        )?;
+        single(&out, &format!("context {name}"))
+    }
+
+    /// Before a container is declared gone on a pinned context: that the
+    /// context still exists and still resolves to the host it resolved to
+    /// when the slot was lifted. If it does not, the engine asked is not the
+    /// one the slot was lifted on, and its "no such container" is no answer.
+    fn same_engine_as_lifted(&self) -> Result<(), EngineError> {
+        let Some(Pin::Context { name, host }) = &self.at else {
+            return Ok(());
+        };
+        let now = self.host_of_context(name).map_err(|e| {
+            EngineError::Unreadable(format!(
+                "context {name} no longer resolves as it did when the slot was lifted on \
+                 {host}, now to no host at all: {e}"
+            ))
+        })?;
+        if &now != host {
+            return Err(EngineError::Unreadable(format!(
+                "context {name} now resolves to {now}, not to {host}, where the slot was \
+                 lifted: that engine was not asked"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The one word a CLI answered, or an error naming `what` it was about.
+fn single(out: &str, what: &str) -> Result<String, EngineError> {
+    let word = out.trim();
+    if word.is_empty() || word.contains(char::is_whitespace) {
+        return Err(EngineError::Unreadable(format!(
+            "the docker CLI names no single answer for {what}: {word:?}"
+        )));
+    }
+    Ok(word.to_string())
 }
 
 impl Engine for Docker {
@@ -249,7 +452,53 @@ impl Engine for Docker {
         self.compose_command(file, project, &borrowed)
     }
 
-    fn liveness(&self, container: &str) -> Result<Liveness, EngineError> {
+    fn endpoint(&self) -> Result<Endpoint, EngineError> {
+        if let Some(pin) = &self.at {
+            return Ok(Endpoint::At(pin.recorded()));
+        }
+        // The context the docker CLI resolves right now — `DOCKER_CONTEXT`,
+        // else `default` when `DOCKER_HOST` is set, else the one `docker
+        // context use` chose — and the host it resolves to. Its own
+        // resolution, not a reading of its files.
+        let name = single(
+            &self.run("context show", &self.engine_command(&["context", "show"]))?,
+            "the current context",
+        )?;
+        if !context_name(&name) {
+            return Err(EngineError::Unreadable(format!(
+                "the docker CLI's current context {name:?} is not a context name"
+            )));
+        }
+        let host = self.host_of_context(&name)?;
+        if name != "default" {
+            // Its TLS, if any, is in the context, and stays there.
+            return Ok(Endpoint::At(Pin::Context { name, host }.recorded()));
+        }
+        // The default context is whatever `DOCKER_HOST` and the platform's
+        // socket say at each call: pinned by the address it resolved to, and
+        // only when that address carries its own security.
+        if secure_by_itself(&host) {
+            return Ok(Endpoint::At(Pin::Host(host).recorded()));
+        }
+        Ok(Endpoint::Unpinned(format!(
+            "the docker CLI answers through {host}, from DOCKER_HOST, whose security — TLS or \
+             none — is in the environment and not in the address: nunki does not pin a slot to \
+             an address stripped of what secures it, and asks wherever the docker CLI points \
+             at each call. A docker context holding that address and its certificates is \
+             pinned by its name"
+        )))
+    }
+
+    fn at(&self, endpoint: &str) -> Result<Arc<dyn Engine>, EngineError> {
+        Ok(Arc::new(Docker {
+            config: self.config.clone(),
+            dialect: self.dialect.clone(),
+            cli: self.cli.clone(),
+            at: Some(Pin::parse(endpoint)?),
+        }))
+    }
+
+    fn liveness(&self, _project: &str, container: &str) -> Result<Liveness, EngineError> {
         let spec = self.engine_command(&[
             "inspect",
             "-f",
@@ -271,15 +520,7 @@ impl Engine for Docker {
             // listing is `Gone`, anything else is an error. Listed rather
             // than read out of `inspect`'s message, which would be a guess
             // about wording ([`Docker::remove_volume`] says the same).
-            let failed = EngineError::Command {
-                verb: "inspect",
-                status: out
-                    .status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signalled".to_string()),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            };
+            let failed = self.failed("inspect", &out);
             let filter = format!("id={container}");
             let listed = self.run(
                 "ps",
@@ -289,6 +530,10 @@ impl Engine for Docker {
                 // It is there, and could not be inspected: no answer.
                 return Err(failed);
             }
+            // An engine pinned by its context name is checked to be the one
+            // the slot was lifted on before its "no such container" is read
+            // as an answer: a context re-pointed since is another engine.
+            self.same_engine_as_lifted()?;
             return Ok(Liveness::Gone);
         }
         let text = String::from_utf8_lossy(&out.stdout);
@@ -346,11 +591,11 @@ impl Engine for Docker {
         parse_writers(&out)
     }
 
-    fn stopping(&self, container: &str) -> CommandSpec {
+    fn stopping(&self, _project: &str, container: &str) -> CommandSpec {
         self.engine_command(&["stop", container])
     }
 
-    fn remove(&self, containers: &[String]) -> Result<(), EngineError> {
+    fn remove(&self, _project: &str, containers: &[String]) -> Result<(), EngineError> {
         if containers.is_empty() {
             return Ok(());
         }
@@ -362,13 +607,13 @@ impl Engine for Docker {
         Ok(())
     }
 
-    fn removal(&self, container: &str) -> CommandSpec {
+    fn removal(&self, _project: &str, container: &str) -> CommandSpec {
         // No `-f`: the container this names has exited, and one running
         // after all is refused rather than stopped. No `-v` either.
         self.engine_command(&["rm", container])
     }
 
-    fn remove_volume(&self, name: &str) -> Result<bool, EngineError> {
+    fn remove_volume(&self, _project: &str, name: &str) -> Result<bool, EngineError> {
         // Listed first, and compared whole: `--filter name=` matches a part
         // of a name, and reading "no such volume" out of an error message
         // would be a guess about wording.

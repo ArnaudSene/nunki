@@ -2,6 +2,8 @@
 //! l'application", rule 2): who declares it, where it is read from, and what
 //! `nunki` says when it is not there.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use nunki::launch::{self, Declared, Launch, LaunchError};
@@ -500,6 +502,7 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
     let _ = docker.down(&file, &compose_project, true);
     write(Role::Coder);
     let _ = docker.down(&file, &compose_project, true);
+    let down = common::taken_down(&docker, &[&file], &compose_project);
 
     // The coder's profile, with the project's service beside it.
     docker.up(&file, &compose_project).unwrap();
@@ -536,7 +539,10 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
         db_before, db_after,
         "the project's service was replaced by the switch"
     );
-    assert_eq!(docker.liveness(&db_after).unwrap(), Liveness::Running);
+    assert_eq!(
+        docker.liveness(&compose_project, &db_after).unwrap(),
+        Liveness::Running
+    );
     let left = docker
         .exec(
             &file,
@@ -648,7 +654,7 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
         "this is why the stack's run.sh does not exec"
     );
 
-    docker.down(&file, &compose_project, true).unwrap();
+    down.now().unwrap();
 }
 
 /// The security profile, with a real engine (SPEC 4.2, rule 3): the tree is
@@ -787,6 +793,11 @@ fn live_the_security_profile_writes_only_what_the_stack_declared() {
             ])
             .status();
     };
+    // Taken down, its volume with it, whether the test passes or panics.
+    let cleaned = common::TakeDown::new(&compose_project, || {
+        clean();
+        Ok(())
+    });
 
     // The image the stack declared its directory to: the volume is the
     // agent's, and `nunki` says so.
@@ -829,5 +840,5 @@ fn live_the_security_profile_writes_only_what_the_stack_declared() {
     assert!(message.contains("target"), "{message}");
     assert!(message.contains("nunki slot rebuild"), "{message}");
 
-    clean();
+    cleaned.now().unwrap();
 }

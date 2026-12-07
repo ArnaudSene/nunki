@@ -415,6 +415,7 @@ fn resetting_takes_the_slots_containers_down_and_then_empties_its_caches() {
             &FakeEngine::default()
                 .with_lifted(the_agent())
                 .with_volume(&cache),
+            "nunki-one",
             &cache
         )
         .is_err(),
@@ -1492,4 +1493,93 @@ fn resetting_removes_a_compose_volume_by_the_engines_name_and_knows_it_by_its_de
     assert_eq!(removed, expected);
     assert_eq!(engine.volumes(), [format!("{prefix}dbdata")]);
     let _ = slot;
+}
+
+/// Where a slot was lifted is forgotten once nothing of it is left on that
+/// engine: by a reset that removed everything, and by removing the slot.
+/// Its next lift resolves the engine anew. A reset that left a volume
+/// behind keeps the record: that volume is still on the engine it names.
+#[test]
+fn a_slot_reset_or_removed_forgets_which_engine_it_was_lifted_on() {
+    use nunki::engine::fake::FakeEngine;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = repository(dir.path());
+    add(&project, "one").unwrap();
+    let records = nunki::engine::routed::records(&project);
+    let own = compose_project(&project);
+    let check = nunki::probe::compose_project(&project.session(), "one").unwrap();
+    let record = |at: &str| {
+        std::fs::create_dir_all(&records).unwrap();
+        for compose in [&own, &check] {
+            std::fs::write(records.join(compose), format!("{at}\n")).unwrap();
+        }
+    };
+    let recorded = || {
+        [&own, &check]
+            .iter()
+            .filter(|c| records.join(c).exists())
+            .count()
+    };
+
+    record("unix:///orbstack.sock");
+    let held = FakeEngine::default().with_volume_held(&nunki::exec::proof_volume("one"));
+    let reset = nunki::slot::reset(&project, "one", &held, false).unwrap();
+    assert_eq!(reset.failed.len(), 1, "{:?}", reset.failed);
+    assert_eq!(recorded(), 2);
+
+    let reset = nunki::slot::reset(&project, "one", &FakeEngine::default(), false).unwrap();
+    assert!(reset.failed.is_empty(), "{:?}", reset.failed);
+    assert_eq!(recorded(), 0);
+
+    record("unix:///orbstack.sock");
+    rm(&project, "one", false).unwrap();
+    assert_eq!(recorded(), 0);
+}
+
+/// An engine answering through an address that may not be pinned — a
+/// `tcp://` `DOCKER_HOST` — lifts the slot where it points, as before this
+/// mission, records nothing, and the launch is told why, once. A slot whose
+/// engine is recorded is not said to be unpinned.
+#[test]
+fn a_slot_lifted_through_an_address_that_may_not_be_pinned_is_not_pinned_and_says_why() {
+    use nunki::engine::fake::{Call, FakeEngine};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = repository(dir.path());
+    let compose = compose_project(&project);
+    let why = "the docker CLI answers through tcp://10.0.0.2:2376, from DOCKER_HOST";
+    let machine = std::sync::Arc::new(FakeEngine::default().unpinned(why));
+    let engine = nunki::engine::routed::for_project(&project, machine.clone());
+
+    engine
+        .up(std::path::Path::new("/nowhere/profile.yml"), &compose)
+        .unwrap();
+    assert_eq!(machine.calls(), [Call::Up(compose.clone())]);
+    assert!(
+        !nunki::engine::routed::records(&project)
+            .join(&compose)
+            .exists()
+    );
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, &compose, engine.as_ref()).as_deref(),
+        Some(why)
+    );
+
+    let records = nunki::engine::routed::records(&project);
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(
+        records.join(&compose),
+        "context:orbstack@unix:///orb.sock\n",
+    )
+    .unwrap();
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, &compose, engine.as_ref()),
+        None
+    );
+    let pinnable = FakeEngine::default().answering_at("context:orbstack@unix:///orb.sock");
+    assert_eq!(
+        nunki::engine::routed::unpinned(&project, "nunki-other", &pinnable),
+        None
+    );
 }

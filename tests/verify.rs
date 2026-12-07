@@ -1,6 +1,8 @@
 //! `nunki verify` (SPEC 4.2, 4.4, 4.5): the verification phase as one resumable
 //! state machine.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -531,6 +533,7 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     let compose_project =
         nunki::compose::project_name(&world.project.session(), &slot.name).unwrap();
     let _ = engine.down(&file, &compose_project, true);
+    let down = common::taken_down(engine.clone(), &[&file], &compose_project);
     engine.up(&file, &compose_project).unwrap();
     let go = || verify::verify(&world.project, "m1", engine.clone(), "docker").unwrap();
 
@@ -735,7 +738,7 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     // here must not lose the verdict.
     assert!(matches!(world.state().flow.stage(), Stage::Verified));
 
-    engine.down(&file, &compose_project, true).unwrap();
+    down.now().unwrap();
 }
 
 // --- the integration run, read back (SPEC 4.2, 4.4, 4.5) -------------------

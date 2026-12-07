@@ -971,6 +971,51 @@ fn a_remote_elsewhere_is_refused_and_nothing_is_pushed() {
     assert!(world.server.seen().is_empty(), "{:?}", world.server.seen());
 }
 
+/// A remote whose host only mentions GitHub is refused as any remote
+/// elsewhere is, and the refusal names it without the credential its URL
+/// carries: the human's token never reaches their terminal.
+#[test]
+fn a_remote_that_only_mentions_github_is_refused_and_its_credential_is_not_printed() {
+    for (remote, shown) in [
+        (
+            common::with_userinfo(
+                "https",
+                "user:ghp_secret",
+                "gitlab.example.org/g/github.com/o/r.git",
+            )
+            .as_str(),
+            "https://gitlab.example.org/g/github.com/o/r.git",
+        ),
+        (
+            "https://ghp_secret@github.com.example.org/o/r.git",
+            "https://github.com.example.org/o/r.git",
+        ),
+        ("git@notgithub.com:o/r.git", "git@notgithub.com:o/r.git"),
+    ] {
+        let world = World::new(with_wiring(), Security::Agent);
+        world.ready();
+        git(
+            &world.project.root,
+            &["remote", "set-url", "origin", remote],
+        );
+        let (api, forge) = untouched_forge();
+
+        let err = push::push_to(&world.project, "m1", true, &world.endpoints_at(&api)).unwrap_err();
+
+        assert!(
+            matches!(err, PushError::NotOnGitHub(_)),
+            "{remote}: {err:?}"
+        );
+        assert!(!format!("{err:?}").contains("ghp_secret"), "{err:?}");
+        let err = err.to_string();
+        assert!(err.contains(&format!("is {shown}, on a forge")), "{err}");
+        assert!(!err.contains("ghp_secret"), "{err}");
+        world.nothing_left_the_slot();
+        nobody_knocked(&forge);
+        assert!(world.server.seen().is_empty(), "{:?}", world.server.seen());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Push once the security rounds are spent (SPEC 4.5).
 //
@@ -3343,7 +3388,13 @@ fn on_a_withheld_findings_the_section_is_the_note_and_no_word_of_the_agents() {
         assert!(!title.contains(secret), "{secret:?} in the title: {title}");
         assert!(!body.contains(secret), "{secret:?} published:\n{body}");
     }
-    assert_eq!(pushed.withheld, Some(push::Withheld { findings: Some(3) }));
+    assert_eq!(
+        pushed.withheld,
+        Some(push::Withheld {
+            findings: Some(3),
+            fixed: None
+        })
+    );
     assert_eq!(pr_on_disk(&world), PR_AS_WRITTEN);
 }
 
@@ -3414,7 +3465,13 @@ fn a_findings_lifted_by_nunki_is_withheld_naming_nunki() {
     for secret in SECRETS {
         assert!(!body.contains(secret), "{secret:?} published:\n{body}");
     }
-    assert_eq!(pushed.withheld, Some(push::Withheld { findings: Some(2) }));
+    assert_eq!(
+        pushed.withheld,
+        Some(push::Withheld {
+            findings: Some(2),
+            fixed: None
+        })
+    );
 }
 
 /// Where the push says that later commits were not attacked by the
@@ -3507,7 +3564,13 @@ fn a_verdict_file_is_never_read_into_the_section() {
             ),
             "{role} on {head}"
         );
-        assert_eq!(pushed.withheld, Some(push::Withheld { findings: None }));
+        assert_eq!(
+            pushed.withheld,
+            Some(push::Withheld {
+                findings: None,
+                fixed: None
+            })
+        );
 
         // What was kept, whatever the file says.
         let (world, _) = lifted_findings(PR_AS_WRITTEN, Some(findings_said()));
@@ -3520,7 +3583,13 @@ fn a_verdict_file_is_never_read_into_the_section() {
         for word in FILE_WORDS {
             assert!(!body.contains(word), "{word:?} of the file:\n{body}");
         }
-        assert_eq!(pushed.withheld, Some(push::Withheld { findings: Some(3) }));
+        assert_eq!(
+            pushed.withheld,
+            Some(push::Withheld {
+                findings: Some(3),
+                fixed: None
+            })
+        );
     }
 }
 
@@ -3852,7 +3921,13 @@ fn a_push_that_must_withhold_sends_lines_that_only_mention_security() {
             )),
             "{line:?}:\n{body}"
         );
-        assert_eq!(pushed.withheld, Some(push::Withheld { findings: Some(3) }));
+        assert_eq!(
+            pushed.withheld,
+            Some(push::Withheld {
+                findings: Some(3),
+                fixed: None
+            })
+        );
     }
 }
 
@@ -3911,7 +3986,13 @@ fn the_stated_limit_an_html_or_underlined_security_heading_is_sent_as_written() 
             body.contains(&format!("{line}\nthe zanzibar finding")),
             "{line:?}:\n{body}"
         );
-        assert_eq!(pushed.withheld, Some(push::Withheld { findings: Some(3) }));
+        assert_eq!(
+            pushed.withheld,
+            Some(push::Withheld {
+                findings: Some(3),
+                fixed: None
+            })
+        );
     }
 }
 
@@ -3994,6 +4075,43 @@ fn a_finding_fixed_after_the_last_round_is_pushed_as_fixed_and_still_withheld() 
     for word in SECRETS.iter().chain(&["probed the redirect"]) {
         assert!(!body.contains(word), "{word:?}:\n{body}");
     }
+}
+
+/// What `nunki push` prints of findings lifted with `accept --fixed-by`
+/// says what the Security section says: fixed by that commit, not attacked
+/// by the agent, checked by the HQ — never "accepted and not fixed", which
+/// the push of #217 printed beside a section saying fixed by `f8c3666`.
+#[test]
+fn push_says_findings_lifted_as_fixed_were_fixed_by_their_commit() {
+    let world = World::at(nunki::mission::Rigor::Standard);
+    let fix = world.fixed_after_the_last_round();
+    world.lifted_as(Some(&fix), &fix, T2);
+
+    let pushed = push::push_to(&world.project, "m1", true, &world.endpoints())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        pushed.withheld,
+        Some(push::Withheld {
+            findings: Some(3),
+            fixed: Some(push::FixedBy {
+                commit: fix[..12].to_string(),
+                by: "the HQ (Alex Martin)".to_string(),
+            }),
+        })
+    );
+    let out = push::said(&pushed).join("\n");
+    assert!(
+        out.contains(&format!(
+            "security  withheld from the pull request: the security agent's report and its 3 \
+             finding(s), fixed after its last round by commit {}, which it did not attack, and \
+             checked by the HQ (Alex Martin) — the Security section nunki wrote says how many, \
+             and who checked the fix",
+            &fix[..12]
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("not fixed"), "{out}");
+    assert!(!out.contains("accepted"), "{out}");
 }
 
 /// Published, the same lift says how the HQ checked the fix, then the

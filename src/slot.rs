@@ -43,13 +43,16 @@ pub enum SlotError {
     Unknown(String, PathBuf),
     #[error(
         "slot {name:?} carries {count} commit(s) on {branch} that {repository} does not have; \
-         `nunki mission fetch` first, or say so explicitly"
+         `nunki mission fetch` first, or say so explicitly{removed}"
     )]
     Unfetched {
         name: String,
         branch: String,
         count: usize,
         repository: String,
+        /// What a reset removed from the object store before it refused
+        /// ([`unplanted_said`]): empty when it removed nothing, and for `rm`.
+        removed: String,
     },
     #[error("slot {0:?} has uncommitted work; commit it or discard it first")]
     Dirty(String),
@@ -203,6 +206,10 @@ pub fn reset(
             what: "a mutation campaign is in flight".to_string(),
         });
     }
+    // Before anything reads the slot: a link or a fifo an agent left in its
+    // object store refuses every read, this reset's included, so nothing
+    // else could ever remove it. Removed itself, never followed.
+    let unplanted = git::unplant_objects(&slot.tree)?;
     if !force {
         let missing = git::commits_not_in(&slot.tree, &project.root)?;
         if !missing.is_empty() {
@@ -211,6 +218,7 @@ pub fn reset(
                 branch: git::SlotGit::open(&slot.tree)?.current_branch()?,
                 count: missing.len(),
                 repository: project.root.display().to_string(),
+                removed: unplanted_said(&unplanted),
             });
         }
     }
@@ -230,7 +238,7 @@ pub fn reset(
         .map_err(|e| SlotError::Engine(e.to_string()))?;
     let ids: Vec<String> = containers.iter().map(|c| c.id.clone()).collect();
     engine
-        .remove(&ids)
+        .remove(&compose, &ids)
         .map_err(|e| SlotError::Engine(e.to_string()))?;
     let mut taken_down: Vec<String> = containers.into_iter().map(|c| c.service).collect();
     taken_down.sort();
@@ -256,12 +264,17 @@ pub fn reset(
     let mut volumes = Vec::new();
     let mut failed = Vec::new();
     for volume in candidates {
-        match engine.remove_volume(&volume) {
+        match engine.remove_volume(&compose, &volume) {
             Ok(true) => volumes.push(volume),
             // Never created: a slot reset before its first run has none.
             Ok(false) => {}
             Err(e) => failed.push((volume, e.to_string())),
         }
+    }
+    // Nothing of the slot is left on the engine it was lifted on: its next
+    // lift resolves the engine anew. Kept while a volume is left there.
+    if failed.is_empty() {
+        forget_engines(project, name)?;
     }
     Ok(Reset {
         slot,
@@ -269,7 +282,23 @@ pub fn reset(
         taken_down,
         volumes,
         failed,
+        unplanted,
     })
+}
+
+/// What a reset that then refused says of what it had already removed from
+/// the slot's object store ([`git::unplant_objects`]): the slot is
+/// recovered from it either way, and the human is told so.
+fn unplanted_said(unplanted: &[PathBuf]) -> String {
+    if unplanted.is_empty() {
+        return String::new();
+    }
+    let paths: Vec<String> = unplanted.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        ". Before refusing, the reset removed from the slot's object store what no read \
+         gets past, each the link or entry itself and never what it points at: {}",
+        paths.join(", ")
+    )
 }
 
 /// The mission whose run is in progress in slot `name`, if one is.
@@ -461,7 +490,9 @@ pub fn rebuild<T>(
         crate::compose::project_name(&project.session(), name),
         crate::probe::compose_project(&project.session(), name),
     ];
-    let mut up = Vec::new();
+    // Each with the Compose project it was listed under: that is what says
+    // which engine a command stopping it goes to.
+    let mut up: Vec<(String, crate::engine::Writer)> = Vec::new();
     for compose in projects {
         let compose = compose.map_err(|e| SlotError::Engine(e.to_string()))?;
         let listed = engine
@@ -472,21 +503,21 @@ pub fn rebuild<T>(
             })?;
         // Once each, should two projects ever answer for one container.
         for writer in listed {
-            if !up.iter().any(|w: &crate::engine::Writer| w.id == writer.id) {
-                up.push(writer);
+            if !up.iter().any(|(_, w)| w.id == writer.id) {
+                up.push((compose.clone(), writer));
             }
         }
     }
-    let writing: Vec<&crate::engine::Writer> = up
+    let writing: Vec<&(String, crate::engine::Writer)> = up
         .iter()
-        .filter(|w| w.mounts.iter().any(writes_the_tree))
+        .filter(|(_, w)| w.mounts.iter().any(writes_the_tree))
         .collect();
     if writing.is_empty() {
         return Ok(build(&found.tree));
     }
     let named: Vec<String> = writing
         .iter()
-        .map(|w| match w.service.as_str() {
+        .map(|(_, w)| match w.service.as_str() {
             "" => format!("container {}", short(&w.id)),
             service => format!("{service} ({})", short(&w.id)),
         })
@@ -505,7 +536,7 @@ pub fn rebuild<T>(
     };
     let stops: Vec<String> = writing
         .iter()
-        .map(|w| format!("`{}`", engine.stopping(&w.id).display()))
+        .map(|(compose, w)| format!("`{}`", engine.stopping(compose, &w.id).display()))
         .collect();
     let said = format!(
         "nothing was built: {} of slot {name:?} {} up and can write its tree, so an agent, or \
@@ -518,7 +549,7 @@ pub fn rebuild<T>(
     );
     Err(RebuildError::Writing {
         slot: name.to_string(),
-        containers: writing.iter().map(|w| w.id.clone()).collect(),
+        containers: writing.iter().map(|(_, w)| w.id.clone()).collect(),
         said,
     })
 }
@@ -555,6 +586,10 @@ pub struct Reset {
     pub volumes: Vec<String>,
     /// The named volumes the engine would not remove, and why.
     pub failed: Vec<(String, String)>,
+    /// What was removed from the slot's object store before it was read
+    /// ([`git::unplant_objects`]): links and other entries that are neither
+    /// a file nor a directory, each removed itself, never followed.
+    pub unplanted: Vec<PathBuf>,
 }
 
 /// The named volumes of a slot whose names are fixed: the clean copy of
@@ -633,6 +668,7 @@ pub fn rm(project: &Project, name: &str, force: bool) -> Result<Slot, SlotError>
                 branch: git::SlotGit::open(&slot.tree)?.current_branch()?,
                 count: missing.len(),
                 repository: project.root.display().to_string(),
+                removed: String::new(),
             });
         }
     }
@@ -645,6 +681,9 @@ pub fn rm(project: &Project, name: &str, force: bool) -> Result<Slot, SlotError>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(SlotError::Io(mirror, e)),
     }
+    // And where it was lifted: a slot of the same name made later is lifted
+    // wherever the machine points then.
+    forget_engines(project, name)?;
     Ok(slot)
 }
 
@@ -665,4 +704,19 @@ fn check_name(name: &str) -> Result<(), SlotError> {
     } else {
         Err(SlotError::BadName(name.to_string()))
     }
+}
+
+/// Forget which engine slot `name`'s Compose projects — its own and the one
+/// `nunki check` lifts for it — were lifted on
+/// ([`crate::engine::routed::forget`]).
+fn forget_engines(project: &Project, name: &str) -> Result<(), SlotError> {
+    for compose in [
+        crate::compose::project_name(&project.session(), name),
+        crate::probe::compose_project(&project.session(), name),
+    ] {
+        let compose = compose.map_err(|e| SlotError::Engine(e.to_string()))?;
+        crate::engine::routed::forget(project, &compose)
+            .map_err(|e| SlotError::Engine(e.to_string()))?;
+    }
+    Ok(())
 }
