@@ -5423,9 +5423,21 @@ printf '%s' "$sel" | jq '{
 struct Campaigns {
     world: World,
     engine: Arc<nunki::engine::local::LocalEngine>,
-    /// How many of the 12 mutants the sample of 1/3 holds.
+    /// How many of `src/new.rs`'s mutants the sample holds.
     sampled: u32,
+    /// What makes this world's tree its own: written into its lot, so that
+    /// no two worlds of this file share a tree. A campaign's tag is its
+    /// fingerprint, and the local engine runs every world's campaigns on
+    /// one host — where a real one gives each slot its own container — so
+    /// two worlds measuring the same tree at once reaped each other's
+    /// campaign (seen with four of them in parallel: "it stopped without
+    /// saying it had finished, after 0 line(s)").
+    world_id: usize,
 }
+
+/// The next [`Campaigns::world_id`].
+#[cfg(unix)]
+static NEXT_WORLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(unix)]
 impl Campaigns {
@@ -5490,6 +5502,7 @@ impl Campaigns {
             world,
             engine,
             sampled,
+            world_id: NEXT_WORLD.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         };
         campaigns.script("");
         campaigns
@@ -5538,8 +5551,11 @@ impl Campaigns {
     /// `PR.md` is left empty, so the final gates send it back once, on gate
     /// 5, with gate 7 green on the full campaign.
     fn lot(&self) {
-        self.world
-            .commit("src/new.rs", "pub fn two() -> u8 { 2 }\n", "L1");
+        self.world.commit(
+            "src/new.rs",
+            &format!("pub fn two() -> u8 {{ 2 }}\n// world {}\n", self.world_id),
+            "L1",
+        );
         self.world.journal_names_head();
         self.world.coder_finished_the_lot();
         self.world.hold();
