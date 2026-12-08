@@ -185,8 +185,8 @@ pub fn proof_spawner(
 /// mutants run`, which refuses a slot a mission occupies. But `nunki exec`
 /// and `nunki mission gates` are typed by a human, at
 /// any time: a proof asked for during a run ends that run with its
-/// container, the same way, rather than play beside it. `verify` then reads
-/// the run back as one whose container went away.
+/// container, the same way, rather than play beside it, and `verify` reads
+/// that run back as it reads any run whose container is gone.
 fn before_a_proof(
     engine: &Arc<dyn Engine>,
     file: &std::path::Path,
