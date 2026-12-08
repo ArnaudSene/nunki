@@ -425,12 +425,13 @@ fn git(at: &Path, args: &[&str]) -> String {
 
 /// What `nunki exec` is for, proved the only way it can be.
 ///
-/// A tree with one commit, an **uncommitted** file beside it, and an ignored
-/// directory standing in for a build cache. The copy must hold the commit,
-/// must not hold the uncommitted file — that is the defect this verb exists
-/// to prevent, a battery replayed in a tree an agent has been living in —
-/// and must keep the ignored directory across a refresh, because SPEC 4.4
-/// wants the cache warmed once per mission and kept.
+/// A tree with one commit, an **uncommitted** file beside it, and the build
+/// cache its stack declares (`target`). The copy must hold the commit, must
+/// not hold the uncommitted file — that is the defect this verb exists to
+/// prevent, a battery replayed in a tree an agent has been living in — and
+/// must keep the declared cache across a refresh, because SPEC 4.4 wants
+/// the cache warmed once per mission and kept. What the project ignores and
+/// the stack does not declare is not a cache, and is cleaned.
 ///
 /// ```text
 /// cargo test --test exec -- --ignored --nocapture
@@ -440,10 +441,19 @@ fn git(at: &Path, args: &[&str]) -> String {
 fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     let dir = tempfile::tempdir().unwrap();
     let project = project(dir.path());
+    // The copy's build cache, as the Rust stack declares it in its
+    // `writable.txt`: what a refresh spares, by name. Never the project's
+    // ignore rules, which a proof can write (volet 1).
+    std::fs::create_dir_all(project.fragment("rust")).unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::WRITABLE_FILE),
+        "target\n",
+    )
+    .unwrap();
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(&tree).unwrap();
     git(&tree, &["init", "-q", "-b", "work"]);
-    std::fs::write(tree.join(".gitignore"), "cache/\n").unwrap();
+    std::fs::write(tree.join(".gitignore"), "target/\nscratch/\n").unwrap();
     std::fs::write(tree.join("hello.txt"), "from the commit\n").unwrap();
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "the lot"]);
@@ -547,20 +557,27 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
         "an uncommitted file must not reach the copy: {stray:?}"
     );
 
-    // The build cache survives a refresh; a stray left in the copy does not.
+    // The build cache the stack declares survives a refresh; a stray left in
+    // the copy does not, and neither does a path the project ignores and the
+    // stack does not declare.
     let seeded = say(
         &[
             "sh",
             "-c",
-            "mkdir -p cache && date > cache/warm && touch leftover",
+            "mkdir -p target scratch && date > target/warm && touch scratch/ignored leftover",
         ],
         On::Proof,
     );
     assert!(seeded.ok(), "{seeded:?}");
-    let kept = say(&["cat", "cache/warm"], On::Proof);
+    let kept = say(&["cat", "target/warm"], On::Proof);
     assert!(
         kept.ok() && !kept.stdout.trim().is_empty(),
-        "the ignored cache is warmed once per mission and kept (SPEC 4.4): {kept:?}"
+        "the declared cache is warmed once per mission and kept (SPEC 4.4): {kept:?}"
+    );
+    let ignored = say(&["ls", "scratch/ignored"], On::Proof);
+    assert!(
+        !ignored.ok(),
+        "an ignored path the stack does not declare is cleaned: {ignored:?}"
     );
     let leftover = say(&["ls", "leftover"], On::Proof);
     assert!(

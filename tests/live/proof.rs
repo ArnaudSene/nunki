@@ -102,14 +102,21 @@ fn build(tag: &str, context: &Path) {
 }
 
 /// The firewall, from what the binary carries; and a stand-in stack image:
-/// alpine with git, and the directories a profile mounts volumes on, open
-/// to the host's uid, which every container of a profile runs as.
+/// alpine with git, and the directories a profile mounts volumes on, owned
+/// by the host's uid, which every container of a profile runs as.
 fn build_images(dir: &Path) {
     let firewall = dir.join("firewall-context");
     std::fs::create_dir_all(&firewall).unwrap();
     nunki::firewall::materialise(&firewall).unwrap();
     build(FIREWALL_IMAGE, &firewall);
 
+    // Owned by the host's uid, as the real images own their mount points
+    // (measured on the Rust, Python and Next.js images): a fresh volume
+    // takes its mount point's owner, and the refresh gives its owner back
+    // the rights it needs (`chmod u+rwx /work/proof`), which only the owner
+    // may. Made as root and opened to all, the volume was root's, and that
+    // `chmod` failed as the host's uid (measured by the HQ on OrbStack).
+    let (uid, gid) = nunki::image::host_ids();
     let stack = dir.join("stack-context");
     write(
         &stack.join("Dockerfile"),
@@ -117,7 +124,7 @@ fn build_images(dir: &Path) {
             "FROM alpine:3.20\n\
              RUN apk add --no-cache git\n\
              RUN mkdir -p /work/tree /work/mission /work/proof /work/stack /run/nunki \
-             /nunki {CACHE} && chmod -R 0777 /work /home/agent /nunki\n"
+             /nunki {CACHE} && chown -R {uid}:{gid} /work /home/agent /nunki\n"
         ),
         false,
     );

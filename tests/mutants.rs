@@ -855,7 +855,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         &profile,
         format!(
             "services:\n\
-             \x20 agent:\n\
+             \x20 proof:\n\
              \x20   image: debian:bookworm-slim\n\
              \x20   volumes:\n\
              \x20     - {out}:/work/out\n\
@@ -881,7 +881,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         engine.clone(),
         profile.clone(),
         &compose_project,
-        nunki::compose::AGENT_SERVICE,
+        nunki::compose::PROOF_SERVICE,
     )
     .identified_by(fingerprint);
     let spawned = spawner
@@ -929,7 +929,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         .exec(
             &profile,
             &compose_project,
-            "agent",
+            nunki::compose::PROOF_SERVICE,
             &["sh".into(), "-c".into(), format!("kill -KILL {pid}")],
         )
         .unwrap();
@@ -958,7 +958,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         .exec(
             &profile,
             &compose_project,
-            "agent",
+            nunki::compose::PROOF_SERVICE,
             &[
                 "sh".into(),
                 "-c".into(),

@@ -526,7 +526,7 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
 
     // The switch: the agent and its sidecar go, and only those.
     docker
-        .stop(&file, &compose_project, &nunki::run::SERVICES)
+        .stop(&file, &compose_project, &nunki::run::services_in(&file))
         .unwrap();
     write(Role::Integrator);
     docker.up(&file, &compose_project).unwrap();

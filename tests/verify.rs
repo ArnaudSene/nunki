@@ -507,6 +507,8 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   tmpfs:\n\
+             \x20     - /run/nunki\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              \x20 proof:\n\
              \x20   image: alpine:3.20\n\
@@ -666,6 +668,10 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     // and a tree the agent is still writing is not a tree to judge.
     {
         use nunki::harness::spawn::{CommandSpec, Spawner};
+        // Lifted first, as a launch lifts the profile before a run: a gate
+        // before this one removed the agent's container, as every proof does
+        // (volet 1).
+        engine.up(&file, &compose_project).unwrap();
         let session = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
         let spawner = nunki::engine::spawn::ContainerSpawner::new(
             engine.clone(),
