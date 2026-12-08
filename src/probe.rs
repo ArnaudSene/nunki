@@ -416,7 +416,16 @@ pub fn plan(
         prober: None,
         // The proof container a mission profile carries, on a copy of the
         // check's own, which the check's `down` takes with it.
-        proof: Some(crate::exec::volume(&format!("{}-check", slot.name))),
+        proof: Some(crate::run::proof_plan(
+            project,
+            &Slot {
+                name: format!("{}-check", slot.name),
+                tree: slot.tree.clone(),
+            },
+            "check",
+            "check",
+            stack,
+        )),
         start: None,
     })
 }

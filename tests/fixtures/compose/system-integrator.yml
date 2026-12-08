@@ -67,8 +67,9 @@ services:
       firewall:
         condition: 'service_healthy'
     volumes:
-    - 'nunki-demo-1-proof:/work/proof'
-    - '/Users/h/code/demo-slot-1:/work/tree:ro'
+    - 'nunki-demo-1-proof.m1.0123abcd4567:/work/proof'
+    - 'nunki-demo-1-proof.m1.0123abcd4567.-home-agent--cargo-registry:/home/agent/.cargo/registry'
+    - '/Users/h/code/.nunki-git/demo-slot-1:/nunki/mirror:ro'
     - '/Users/h/.nunki/demo/hq/missions/m1:/work/mission:ro'
     - '/Users/h/.nunki/demo/stacks/rust/prepush.sh:/work/stack/prepush.sh:ro'
     tmpfs:
@@ -80,4 +81,5 @@ services:
     - 'infinity'
 volumes:
   nunki-demo-1-harness: null
-  nunki-demo-1-proof: null
+  nunki-demo-1-proof.m1.0123abcd4567: null
+  nunki-demo-1-proof.m1.0123abcd4567.-home-agent--cargo-registry: null

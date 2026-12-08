@@ -320,8 +320,13 @@ fn a_system_profile_check_lifts_under_a_slot_of_its_own() {
         .proof
         .as_ref()
         .expect("the check carries a proof container");
-    assert_eq!(copy.name, nunki::exec::proof_volume("one-check"));
-    assert_eq!(copy.at.to_str(), Some(nunki::exec::PROOF_AT));
+    assert!(
+        copy.copy.name.starts_with("nunki-one-check-proof."),
+        "{}",
+        copy.copy.name
+    );
+    assert_eq!(copy.mirror.0, nunki::git::mirror_of(&slot.tree));
+    assert_eq!(copy.copy.at.to_str(), Some(nunki::exec::PROOF_AT));
     assert!(nunki::probe::SERVICES.contains(&nunki::compose::PROOF_SERVICE));
     let Some(project) = &plan.project_services else {
         panic!("the project's services are not lifted");
@@ -855,6 +860,11 @@ fn the_mission_profile_check_carries_a_proof_container_of_its_own() {
         .proof
         .as_ref()
         .expect("the check carries a proof container");
-    assert_eq!(copy.name, nunki::exec::proof_volume("one-check"));
-    assert_eq!(copy.at.to_str(), Some(nunki::exec::PROOF_AT));
+    assert!(
+        copy.copy.name.starts_with("nunki-one-check-proof."),
+        "{}",
+        copy.copy.name
+    );
+    assert_eq!(copy.mirror.0, nunki::git::mirror_of(&slot.tree));
+    assert_eq!(copy.copy.at.to_str(), Some(nunki::exec::PROOF_AT));
 }

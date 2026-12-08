@@ -16,15 +16,30 @@ use nunki::project::{Config, Project};
 use nunki::slot::Slot;
 
 #[test]
-fn a_slot_names_its_own_copy_and_mounts_it_where_the_spec_says() {
-    assert_eq!(exec::proof_volume("one"), "nunki-one-proof");
-    let volume = exec::volume("one");
-    assert_eq!(volume.name, "nunki-one-proof");
-    assert_eq!(volume.at, PathBuf::from(PROOF_AT));
+fn a_mission_names_its_own_copy_and_the_proof_mounts_it_where_the_spec_says() {
+    let slot = Slot {
+        name: "one".into(),
+        tree: PathBuf::from("/h/slots/one"),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let plan = nunki::run::proof_plan(&project, &slot, "m1", "0123abcd4567", "rust");
+    assert_eq!(plan.copy.name, "nunki-one-proof.m1.0123abcd4567");
+    assert_eq!(plan.copy.at, PathBuf::from(PROOF_AT));
+    // The mirror nunki keeps beside the slot, and nowhere in the tree.
+    assert_eq!(
+        plan.mirror,
+        (
+            PathBuf::from("/h/slots/.nunki-git/one"),
+            PathBuf::from(exec::MIRROR_AT)
+        )
+    );
     // Not the working tree, and that is the whole point of the verb.
     assert_ne!(PROOF_AT, nunki::run::TREE_AT);
+    // And never the volume every nunki before kept the copy in.
+    assert_eq!(exec::legacy_proof_volume("one"), "nunki-one-proof");
+    assert_ne!(plan.copy.name, exec::legacy_proof_volume("one"));
 }
-
 #[test]
 fn a_slot_with_no_profile_up_says_what_to_do_about_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -409,7 +424,7 @@ fn git(at: &Path, args: &[&str]) -> String {
 /// must not hold the uncommitted file — that is the defect this verb exists
 /// to prevent, a battery replayed in a tree an agent has been living in —
 /// and must keep the ignored directory across a refresh, because SPEC 4.4
-/// wants the cache warmed once per slot and kept.
+/// wants the cache warmed once per mission and kept.
 ///
 /// ```text
 /// cargo test --test exec -- --ignored --nocapture
@@ -444,11 +459,22 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     // host's own uid (`compose::generate` writes `user:`), so git in the
     // container and the owner of the mounted tree are the same person and it
     // never asks. This fixture runs as root, because it installs git at
-    // start-up and `apk` needs to. On Linux git then refuses the tree —
+    // start-up and `apk` needs to. On Linux git then refuses the host-owned
+    // mirror —
     // "detected dubious ownership", measured on the ubuntu runner — while on
     // macOS the engine's file sharing hides the mismatch and it passes. The
-    // fixture says out loud what the real profile gets by construction.
-    let volume = exec::proof_volume(&slot.name);
+    // fixture says out loud what the real profile gets by construction. The
+    // refresh reads no global configuration, so it says `safe.directory` for
+    // its two repositories on its own command line; the global one here is
+    // for the commands this test runs in the copy.
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "execlive");
+    // The mirror exists before anything mounts it, as it does for every slot
+    // nunki makes: a bind whose source is missing is created by the engine,
+    // empty and as root.
+    let mirror = nunki::git::SlotGit::open(&tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     std::fs::write(
         &file,
         format!(
@@ -457,7 +483,12 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: alpine:3.20\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{PROOF_AT}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20   tmpfs:\n\
              \x20     - /run/nunki\n\
              \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
@@ -472,6 +503,8 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
              \x20 {volume}:\n",
             tree = tree.display(),
             tree_at = nunki::run::TREE_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
         ),
     )
     .unwrap();
@@ -521,7 +554,7 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     let kept = say(&["cat", "cache/warm"], On::Proof);
     assert!(
         kept.ok() && !kept.stdout.trim().is_empty(),
-        "the ignored cache is warmed once per slot and kept (SPEC 4.4): {kept:?}"
+        "the ignored cache is warmed once per mission and kept (SPEC 4.4): {kept:?}"
     );
     let leftover = say(&["ls", "leftover"], On::Proof);
     assert!(

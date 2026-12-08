@@ -11,7 +11,7 @@
 //! not what the commit does. The copy is a fresh checkout of a commit, which
 //! is the whole answer: nothing uncommitted can reach it.
 //!
-//! The copy keeps **its own build cache**, warmed once per slot and kept
+//! The copy keeps **its own build cache**, warmed once per mission and kept
 //! (SPEC 4.4, gate 7). It lives in a named volume, so it survives the
 //! container, and the refresh deliberately does not use `git clean -x`:
 //! that would delete `target/` and every campaign would recompile from cold.
@@ -22,7 +22,6 @@
 //! or into its build cache, would have the next gate replay a proof on what
 //! it left there, and nothing of it would show in a diff.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::compose::{AGENT_SERVICE, PROOF_SERVICE};
@@ -34,9 +33,16 @@ use crate::slot::Slot;
 /// Where the clean copy of `HEAD` is mounted, in every proof container.
 pub const PROOF_AT: &str = "/work/proof";
 
-/// The named volume that holds it, per slot: the copy and its build cache
-/// outlive the container, which is what "warmed once per slot" means.
-pub fn proof_volume(slot: &str) -> String {
+/// Where the slot's host mirror is mounted, read-only, in every proof
+/// container: what the copy is brought from ([`refresh_at`]).
+pub const MIRROR_AT: &str = "/nunki/mirror";
+
+/// The volume every `nunki` before the proof container kept the copy in,
+/// per slot. It was mounted read-write in every agent's container, so what
+/// it holds may be an agent's: no profile mounts it any more, and
+/// `nunki slot reset` removes it ([`crate::slot::volumes_of`]). The copy
+/// now belongs to one mission ([`crate::run::proof_volume`]).
+pub fn legacy_proof_volume(slot: &str) -> String {
     format!("nunki-{slot}-proof")
 }
 
@@ -59,6 +65,11 @@ pub enum ExecError {
     NoProfile(String),
     #[error("the copy of HEAD could not be refreshed:\n{0}")]
     Refresh(String),
+    #[error(
+        "the slot's host mirror holds no commit {commit} ({rev}): the copy of HEAD is brought \
+         from the mirror alone, never from the slot's tree, whose .git the agent writes"
+    )]
+    NotInMirror { rev: String, commit: String },
     #[error(
         "a mutation campaign has owned slot {slot:?}'s copy of HEAD since {since}: running \
          here would `git reset --hard` the tree it is mutating, and read a mutant back as \
@@ -107,7 +118,7 @@ pub fn run(
         On::Proof => {
             refuse_under_a_campaign(project, slot)?;
             let head = git::slot_head(&slot.tree)?;
-            refresh_at(&engine, &file, &compose_project, "HEAD", &head)?;
+            refresh_at(&engine, &file, &compose_project, &slot.tree, "HEAD", &head)?;
             PROOF_AT.to_string()
         }
         // The working tree is the agent's, and no campaign touches it.
@@ -145,22 +156,6 @@ pub fn proof_spawner(
     ))
 }
 
-/// Bring the slot's copy of `HEAD` up to date, creating it the first time.
-/// Public because a caller that launches something **detached** in the copy —
-/// a mutation campaign (SPEC 4.4, gate 7) — has to refresh it first and then
-/// spawn, rather than go through [`run`], which waits.
-///
-/// Bring the copy to `head`, creating it the first time.
-///
-/// `git fetch <path> HEAD` rather than a named branch: what has to be
-/// replayed is the commit the slot is on, whatever branch holds it, and a
-/// detached checkout of `FETCH_HEAD` says exactly that.
-///
-/// `git clean` without `-x`: it removes what a previous `nunki exec` left
-/// untracked in the copy, and keeps everything the project ignores — which
-/// is where the build cache lives. With `-x` the cache would go and gate 7
-/// would recompile from cold every campaign, which SPEC 4.4 explicitly
-/// refuses.
 /// A campaign in flight owns the clean copy of `HEAD`.
 ///
 /// `mutation.sh` runs `cargo mutants --in-place` there, for up to an hour,
@@ -189,6 +184,11 @@ fn refuse_under_a_campaign(project: &Project, slot: &Slot) -> Result<(), ExecErr
     }
 }
 
+/// Bring the slot's copy of `HEAD` up to the commit the slot is on, from its
+/// host mirror ([`refresh_at`]), creating it the first time. Public because
+/// a caller that launches something **detached** in the copy — a mutation
+/// campaign (SPEC 4.4, gate 7) — has to refresh it first and then spawn,
+/// rather than go through [`run`], which waits.
 pub fn refresh(project: &Project, slot: &Slot, engine: Arc<dyn Engine>) -> Result<(), ExecError> {
     let file = crate::run::profile_path(project, &slot.name);
     if !file.is_file() {
@@ -198,7 +198,7 @@ pub fn refresh(project: &Project, slot: &Slot, engine: Arc<dyn Engine>) -> Resul
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
     let head = git::slot_head(&slot.tree)?;
-    refresh_at(&engine, &file, &compose_project, "HEAD", &head)
+    refresh_at(&engine, &file, &compose_project, &slot.tree, "HEAD", &head)
 }
 
 /// [`refresh`], to `rev` of the slot's tree rather than its `HEAD`: a ref
@@ -220,7 +220,7 @@ pub fn refresh_to(
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
-    refresh_at(&engine, &file, &compose_project, rev, commit)
+    refresh_at(&engine, &file, &compose_project, &slot.tree, rev, commit)
 }
 
 /// Lift the slot's containers when `service`'s is down, and leave them as
@@ -252,32 +252,66 @@ fn lift_if_down(
     Ok(())
 }
 
+/// Bring the copy to `commit`, which the slot's host mirror must hold, and
+/// check that what it holds afterwards is that commit's tree, byte for
+/// byte. `rev` is what the caller asked for, named when it cannot be found.
+///
+/// **From the mirror, never from the slot's tree.** The mirror is `nunki`'s:
+/// the host alone writes it, from the slot's refs, hashing every object it
+/// receives ([`git::SlotGit`]). The slot's own `.git` is the agent's, written
+/// during its run, and the proof container does not even mount the tree. The
+/// commit and its tree are read on the host, in the mirror, before anything
+/// runs in the container: a commit the mirror does not hold is refused here.
+/// In the container, a mirror that cannot be read fails the refresh, saying
+/// so; nothing falls back on anything else.
+///
+/// **The copy's own `.git` is never obeyed.** Code a proof runs — a test, a
+/// `build.rs` — can write into `/work/proof/.git`: a config key git runs
+/// (`core.fsmonitor`, `core.hooksPath`), a hook, a `refs/replace` entry, an
+/// object rewritten in place, a file under `info/`. Each makes git show
+/// other content than the commit (measured by the HQ during mission
+/// `harness-config-inert`). So the refresh does not read it: it removes it
+/// whole and builds a new one from a closed list — `git init` with no
+/// template, then the one commit fetched from the mirror with every object
+/// checked (`transfer.fsckObjects`). Every git runs with an empty
+/// environment, by absolute path, with no system or global configuration,
+/// no hooks and no replace objects, so nothing the proof wrote in the
+/// container's home or on its `PATH` reaches it either. Then the content is
+/// checked, not only the commit id: `HEAD`'s tree is the one the host read
+/// in the mirror, and the work tree differs from it in nothing.
+///
+/// `git clean` without `-x`: it removes what a previous proof left untracked
+/// in the copy, and keeps everything the project ignores — the build cache,
+/// which belongs to this mission's copy ([`crate::run::proof_volume`]).
 fn refresh_at(
     engine: &Arc<dyn Engine>,
     file: &std::path::Path,
     compose_project: &str,
+    tree: &std::path::Path,
     rev: &str,
-    head: &str,
+    commit: &str,
 ) -> Result<(), ExecError> {
-    let script = format!(
-        "set -eu\n\
-         if [ ! -d {PROOF_AT}/.git ]; then\n\
-         \x20 git clone --quiet --no-hardlinks {tree} {PROOF_AT}\n\
-         fi\n\
-         cd {PROOF_AT}\n\
-         git fetch --quiet {tree} {rev}\n\
-         git checkout --quiet --detach FETCH_HEAD\n\
-         git reset --quiet --hard FETCH_HEAD\n\
-         git clean -qdff\n\
-         test \"$(git rev-parse HEAD)\" = \"{head}\"\n",
-        tree = crate::run::TREE_AT,
-        rev = crate::exec::quote(rev),
-    );
+    let mirror = git::SlotGit::open(tree)?;
+    let content = mirror
+        .run(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{commit}^{{tree}}"),
+        ])
+        .map_err(|_| ExecError::NotInMirror {
+            rev: rev.to_string(),
+            commit: commit.to_string(),
+        })?;
     let out = engine.exec(
         file,
         compose_project,
         PROOF_SERVICE,
-        &["sh".to_string(), "-c".to_string(), script],
+        &[
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            refresh_script(commit, &content),
+        ],
     )?;
     if out.ok() {
         Ok(())
@@ -293,13 +327,44 @@ fn refresh_at(
     }
 }
 
-/// The volume a slot's profile must carry for `nunki exec` to have somewhere to
-/// put the copy, as the plan wants it.
-pub fn volume(slot: &str) -> crate::compose::NamedVolume {
-    crate::compose::NamedVolume {
-        name: proof_volume(slot),
-        at: PathBuf::from(PROOF_AT),
-    }
+/// The script [`refresh_at`] runs in the proof container: the copy's `.git`
+/// rebuilt, `commit` fetched from the mirror into it and checked out, and its
+/// tree checked to be `content`. Public so that a test can read what is run
+/// without a container.
+pub fn refresh_script(commit: &str, content: &str) -> String {
+    format!(
+        "set -eu\n\
+         mirror={MIRROR_AT}\n\
+         copy={PROOF_AT}\n\
+         if [ ! -d \"$mirror/objects\" ] || [ ! -r \"$mirror/objects\" ]; then\n\
+         \x20 echo \"the slot's mirror cannot be read at $mirror, and the copy of HEAD is \
+         brought from it alone\" >&2\n\
+         \x20 exit 3\n\
+         fi\n\
+         g() {{\n\
+         \x20 /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 \
+         GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 \
+         /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+         -c safe.directory=\"$mirror\" -c safe.directory=\"$copy\" \"$@\"\n\
+         }}\n\
+         c() {{ g --git-dir=\"$copy/.git\" --work-tree=\"$copy\" \"$@\"; }}\n\
+         format=$(g --git-dir=\"$mirror\" rev-parse --show-object-format)\n\
+         if [ -e \"$copy/.git\" ] || [ -L \"$copy/.git\" ]; then\n\
+         \x20 chmod -R u+rwx \"$copy/.git\" 2>/dev/null || true\n\
+         \x20 rm -rf \"$copy/.git\"\n\
+         fi\n\
+         g init --quiet --template= --object-format=\"$format\" \"$copy\"\n\
+         c -c transfer.fsckObjects=true fetch --quiet --no-tags --no-write-fetch-head \
+         \"$mirror\" {wanted}\n\
+         c checkout --quiet --force --detach {commit}\n\
+         c clean -qdff\n\
+         test \"$(c rev-parse HEAD)\" = {commit}\n\
+         test \"$(c rev-parse 'HEAD^{{tree}}')\" = {content}\n\
+         c diff --quiet HEAD --\n",
+        wanted = quote(&format!("+{commit}:refs/nunki/proof")),
+        commit = quote(commit),
+        content = quote(content),
+    )
 }
 
 /// `text` as one word of a POSIX shell, whatever it holds: single-quoted,

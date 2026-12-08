@@ -351,7 +351,7 @@ fn a_run_profile_carries_the_clean_copy_of_head_in_its_proof_container_alone() {
     let paths = nunki::mission::dir::Paths::of(&project.hq_root, "m1");
     let copy = format!(
         "{}:{}",
-        nunki::exec::proof_volume("one"),
+        run::proof_volume("one", "m1", FRAMING),
         nunki::exec::PROOF_AT
     );
     for role in Role::ALL {
@@ -384,7 +384,7 @@ fn a_run_profile_carries_the_clean_copy_of_head_in_its_proof_container_alone() {
         assert!(
             !agent
                 .iter()
-                .any(|m| m.contains(&nunki::exec::proof_volume("one"))
+                .any(|m| m.contains(&run::proof_volume("one", "m1", FRAMING))
                     || m.split(':').nth(1) == Some(nunki::exec::PROOF_AT)),
             "{role:?}: the agent mounts the copy: {agent:?}"
         );
@@ -392,7 +392,9 @@ fn a_run_profile_carries_the_clean_copy_of_head_in_its_proof_container_alone() {
             .as_mapping()
             .expect("the document declares its named volumes");
         assert!(
-            declared.contains_key(&nunki::yaml::Value::from(nunki::exec::proof_volume("one"))),
+            declared.contains_key(&nunki::yaml::Value::from(run::proof_volume(
+                "one", "m1", FRAMING
+            ))),
             "a named volume is declared as well as mounted: {written}"
         );
     }
@@ -3864,6 +3866,28 @@ fn mounted_volumes(
     framing: &str,
     role: Role,
 ) -> Vec<(String, String)> {
+    volumes_in(
+        project,
+        slot,
+        header,
+        mission,
+        framing,
+        role,
+        nunki::compose::AGENT_SERVICE,
+    )
+}
+
+/// The named volumes `service` mounts in the profile of `role` in mission
+/// `mission`, as (name, path in the container).
+fn volumes_in(
+    project: &Project,
+    slot: &nunki::slot::Slot,
+    header: &nunki::mission::Header,
+    mission: &str,
+    framing: &str,
+    role: Role,
+    service: &str,
+) -> Vec<(String, String)> {
     let images = nunki::image::Images {
         agent: "img/agent".into(),
         firewall: "img/fw".into(),
@@ -3878,7 +3902,7 @@ fn mounted_volumes(
     let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
     let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
     let declared = doc["volumes"].as_mapping().unwrap();
-    doc["services"][nunki::compose::AGENT_SERVICE]["volumes"]
+    doc["services"][service]["volumes"]
         .as_sequence()
         .unwrap()
         .iter()
@@ -3934,7 +3958,8 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     let project = with_caches(dir.path());
     let slot = slot_at(dir.path());
     let header = header_with(with_services());
-    let proof = nunki::exec::proof_volume(&slot.name);
+    // The copy, by any name it has had, and the proof's caches.
+    let proof = format!("nunki-{}-proof", slot.name);
 
     let mut seen: Vec<(Owner, Mounted)> = Vec::new();
     for mission in ["m1", "m2"] {
@@ -3972,7 +3997,7 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
         assert!(
             !mounted
                 .iter()
-                .any(|(n, a)| *n == proof || a == nunki::exec::PROOF_AT),
+                .any(|(n, a)| n.starts_with(&proof) || a == nunki::exec::PROOF_AT),
             "{owner:?}: {mounted:?}"
         );
     }
@@ -4139,19 +4164,14 @@ fn every_roles_volumes(
         .collect()
 }
 
-/// No volume of `before` is in `after`, but the slot's `/work/proof`, which
-/// is a separate mission's to close.
-fn share_nothing(slot: &nunki::slot::Slot, before: &[(Role, Mounted)], after: &[(Role, Mounted)]) {
-    let proof = nunki::exec::proof_volume(&slot.name);
+/// No volume of `before` is in `after`.
+fn share_nothing(before: &[(Role, Mounted)], after: &[(Role, Mounted)]) {
     for (role, mounted) in before {
         assert!(
             mounted.iter().any(|(_, at)| at == "/home/agent/.claude"),
             "{role:?} has no harness volume, and disjoint would prove nothing"
         );
         for (name, at) in mounted {
-            if *name == proof {
-                continue;
-            }
             for (other, theirs) in after {
                 assert!(
                     !theirs.iter().any(|(n, _)| n == name),
@@ -4197,7 +4217,7 @@ fn a_mission_framed_again_under_an_archived_id_shares_no_volume_with_the_first()
     let mut second = fresh_state("m1");
     let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
 
-    share_nothing(&slot, &before, &after);
+    share_nothing(&before, &after);
 }
 
 /// The same, with the first mission's folder and state removed by hand
@@ -4223,7 +4243,7 @@ fn a_mission_framed_again_after_its_folder_was_removed_by_hand_shares_no_volume(
     let mut second = fresh_state("m1");
     let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
 
-    share_nothing(&slot, &before, &after);
+    share_nothing(&before, &after);
 }
 
 /// One mission's volume names are the same from one run to the next: the
@@ -4556,5 +4576,93 @@ fn a_base_level_with_its_remote_tracking_ref_is_compared_on_the_exact_refs() {
             assert_eq!(why, "the project has no branch nowhere")
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// The proof's caches are its own: no agent's container mounts one, and the
+/// proof mounts no role's — not even where the two land on the same path,
+/// which is where the stack declares its cache. And they belong to one
+/// mission, the owner's ruling of 2026-12-08, as the roles' do: every role
+/// of a mission's framing finds the same copy and caches — what keeps them
+/// warm across the mission's gates — and another mission, or the same id
+/// framed again, finds none of them. What a mission's own code leaves in its
+/// build cache is never read by another mission's proof.
+#[test]
+fn the_proofs_caches_are_its_own_and_belong_to_one_mission() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let proof = |mission: &str, framing: &str, role: Role| {
+        volumes_in(
+            &project,
+            &slot,
+            &header,
+            mission,
+            framing,
+            role,
+            nunki::compose::PROOF_SERVICE,
+        )
+    };
+    let other_framing = "fedcba987654";
+
+    let mut agents: Vec<String> = Vec::new();
+    for mission in ["m1", "m2"] {
+        for framing in [FRAMING, other_framing] {
+            for role in Role::ALL {
+                agents.extend(
+                    mounted_volumes(&project, &slot, &header, mission, framing, role)
+                        .into_iter()
+                        .map(|(name, _)| name),
+                );
+            }
+        }
+    }
+
+    for mission in ["m1", "m2"] {
+        for framing in [FRAMING, other_framing] {
+            let first = proof(mission, framing, Role::Coder);
+            // The copy and the cache the stack declares, both the mission's.
+            assert_eq!(
+                first,
+                vec![
+                    (
+                        run::proof_volume("one", mission, framing),
+                        nunki::exec::PROOF_AT.to_string()
+                    ),
+                    (
+                        run::proof_cache_volume(
+                            "one",
+                            mission,
+                            framing,
+                            "/home/agent/.cargo/registry"
+                        ),
+                        "/home/agent/.cargo/registry".to_string()
+                    ),
+                ],
+            );
+            for (name, at) in &first {
+                assert!(
+                    !agents.contains(name),
+                    "an agent's container mounts {name} at {at}"
+                );
+            }
+            // Every role of the framing reads the same ones.
+            for role in Role::ALL {
+                assert_eq!(proof(mission, framing, role), first, "{role:?}");
+            }
+            // And no other mission, nor this one framed again, does.
+            for (other_mission, other) in [("m1", FRAMING), ("m1", other_framing), ("m2", FRAMING)]
+            {
+                if (other_mission, other) == (mission, framing) {
+                    continue;
+                }
+                let theirs = proof(other_mission, other, Role::Coder);
+                assert!(
+                    !first.iter().any(|v| theirs.contains(v)),
+                    "{mission}/{framing} and {other_mission}/{other} share {first:?}"
+                );
+            }
+        }
     }
 }

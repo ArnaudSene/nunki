@@ -486,7 +486,13 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
         name: "one".into(),
         tree: world.tree.clone(),
     };
-    let volume = nunki::exec::proof_volume(&slot.name);
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
+    // The mirror exists before anything mounts it, as it does for every
+    // slot nunki makes: the proof container fetches the copy from it.
+    let mirror = nunki::git::SlotGit::open(&world.tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     let file = nunki::run::profile_path(&world.project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     // `safe.directory` for the reason `tests/exec.rs` gives: the fixture
@@ -501,7 +507,12 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: alpine:3.20\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{proof}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20     - {stack}/{battery}:{stack_at}/{battery}:ro\n\
              \x20     - {stack}/{campaign}:{stack_at}/{campaign}:ro\n\
              \x20     - {stack}/{security}:{stack_at}/{security}:ro\n\
@@ -520,6 +531,8 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
             tree = world.tree.display(),
             tree_at = nunki::run::TREE_AT,
             proof = nunki::exec::PROOF_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
             stack = stack.display(),
             stack_at = nunki::run::STACK_AT,
             battery = nunki::gate::BATTERY,
@@ -5508,6 +5521,10 @@ impl Campaigns {
         let engine = Arc::new(nunki::engine::local::LocalEngine::new(&[
             (nunki::exec::PROOF_AT, proof.as_path()),
             (nunki::run::TREE_AT, world.tree.as_path()),
+            (
+                nunki::exec::MIRROR_AT,
+                nunki::git::mirror_of(&world.tree).as_path(),
+            ),
             (nunki::engine::spawn::RUN_DIR, run.as_path()),
             (nunki::run::STACK_AT, fragment.as_path()),
         ]));

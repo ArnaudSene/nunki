@@ -81,19 +81,23 @@ impl LocalEngine {
     }
 
     /// The container path of the first mount `text` names that `service`'s
-    /// container does not have, if any. The clean copy of `HEAD` is the
-    /// proof container's alone ([`crate::compose::PROOF_SERVICE`]), as a
-    /// generated profile mounts it; every other path stands for a mount
-    /// every container of the slot has.
+    /// container does not have, if any, as a generated profile mounts them:
+    /// the clean copy of `HEAD` and the slot's mirror are the proof
+    /// container's alone ([`crate::compose::PROOF_SERVICE`]), and the slot's
+    /// tree is every container's but the proof's. Every other path stands
+    /// for a mount every container of the slot has.
     fn unmounted_in(&self, service: &str, text: &str) -> Option<String> {
-        if service == crate::compose::PROOF_SERVICE {
-            return None;
-        }
+        let proof = service == crate::compose::PROOF_SERVICE;
         self.mounts
             .iter()
             .map(|(at, _)| at)
             .find(|at| {
-                Path::new(at.as_str()).starts_with(crate::exec::PROOF_AT) && text.contains(*at)
+                let at_path = Path::new(at.as_str());
+                let proofs = at_path.starts_with(crate::exec::PROOF_AT)
+                    || at_path.starts_with(crate::exec::MIRROR_AT);
+                let tree = at_path.starts_with(crate::run::TREE_AT);
+                let mounted = if proof { !tree } else { !proofs };
+                !mounted && text.contains(at.as_str())
             })
             .cloned()
     }
@@ -160,8 +164,9 @@ fn unmounted(service: &str, at: &str) -> EngineError {
         verb: "local",
         status: "unmounted".to_string(),
         stderr: format!(
-            "the {service} container does not mount {at}: the clean copy of HEAD is the \
-             proof container's alone (SPEC 4.2)"
+            "the {service} container does not mount {at}: the clean copy of HEAD and the \
+             slot's mirror are the proof container's alone, and the tree is not the \
+             proof's (SPEC 4.2)"
         ),
         at: String::new(),
     }

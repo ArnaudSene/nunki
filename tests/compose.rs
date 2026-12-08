@@ -95,9 +95,19 @@ fn plan(role: Role) -> Plan {
         perimeter,
         project_services: None,
         prober: None,
-        proof: Some(NamedVolume {
-            name: "nunki-demo-1-proof".to_string(),
-            at: PathBuf::from("/work/proof"),
+        proof: Some(nunki::compose::ProofPlan {
+            copy: NamedVolume {
+                name: "nunki-demo-1-proof.m1.0123abcd4567".to_string(),
+                at: PathBuf::from("/work/proof"),
+            },
+            mirror: (
+                PathBuf::from("/Users/h/code/.nunki-git/demo-slot-1"),
+                PathBuf::from("/nunki/mirror"),
+            ),
+            caches: vec![NamedVolume {
+                name: "nunki-demo-1-proof.m1.0123abcd4567.-home-agent--cargo-registry".to_string(),
+                at: PathBuf::from("/home/agent/.cargo/registry"),
+            }],
         }),
         start: None,
     }
@@ -253,7 +263,9 @@ fn mounts_in(doc: &nunki::yaml::Value, service: &str) -> Vec<String> {
         .collect()
 }
 
-const COPY: &str = "nunki-demo-1-proof:/work/proof";
+const COPY: &str = "nunki-demo-1-proof.m1.0123abcd4567:/work/proof";
+const PROOF_CACHE: &str =
+    "nunki-demo-1-proof.m1.0123abcd4567.-home-agent--cargo-registry:/home/agent/.cargo/registry";
 
 /// The clean copy of `HEAD` is mounted by the proof container and by no
 /// agent's, whatever the role (SPEC 4.2): an agent that could write into it
@@ -269,7 +281,7 @@ fn the_proof_container_alone_mounts_the_copy_whatever_the_role() {
         );
         let agent = mounts_in(&doc, AGENT_SERVICE);
         assert!(
-            !agent.iter().any(|m| m.starts_with("nunki-demo-1-proof:")
+            !agent.iter().any(|m| m.starts_with("nunki-demo-1-proof")
                 || m.split(':').nth(1) == Some("/work/proof")),
             "{role:?}: the agent mounts the copy: {agent:?}"
         );
@@ -277,7 +289,9 @@ fn the_proof_container_alone_mounts_the_copy_whatever_the_role() {
             doc["volumes"]
                 .as_mapping()
                 .unwrap()
-                .contains_key(&nunki::yaml::Value::from("nunki-demo-1-proof")),
+                .contains_key(&nunki::yaml::Value::from(
+                    "nunki-demo-1-proof.m1.0123abcd4567"
+                )),
             "{role:?}: the copy is mounted and not declared"
         );
     }
@@ -341,7 +355,11 @@ fn the_proof_container_holds_no_harness_and_no_secret() {
         let mounts = mounts_in(&doc, PROOF_SERVICE);
         let agent = mounts_in(&doc, AGENT_SERVICE);
         // What the agent carries, so that its absence here means something.
-        for carried in ["/nunki/start", "/home/agent/.harness", "/home/agent/.cargo"] {
+        for carried in [
+            "/nunki/start",
+            "/home/agent/.harness",
+            "nunki-demo-1-cache.m1.coder.-home-agent--cargo-registry",
+        ] {
             assert!(
                 agent.iter().any(|m| m.contains(carried)),
                 "{role:?}: the agent carries no {carried}: {agent:?}"
@@ -349,6 +367,14 @@ fn the_proof_container_holds_no_harness_and_no_secret() {
             assert!(
                 !mounts.iter().any(|m| m.contains(carried)),
                 "{role:?}: the proof container carries {carried}: {mounts:?}"
+            );
+        }
+        // And no named volume of the agent's at all: a role's cache is the
+        // role's agent's to write, even where the proof keeps its own.
+        for named in agent.iter().filter(|m| !m.starts_with('/')) {
+            assert!(
+                !mounts.contains(named),
+                "{role:?}: the proof container shares {named} with the agent"
             );
         }
         for (host, at) in &plan.credentials {
@@ -378,17 +404,18 @@ fn the_proof_container_holds_no_harness_and_no_secret() {
     }
 }
 
-/// Everything the proof container binds is read-only, the mission folder
-/// as a whole — so code the proof runs cannot write `VERDICT.json` — and the
-/// tree, even for the coder, whose agent writes it. The one thing it writes
-/// is the copy, a named volume.
+/// Everything the proof container binds is read-only — the slot's mirror and
+/// the mission folder
+/// as a whole, so code the proof runs cannot write `VERDICT.json` — and it
+/// binds no tree. What it writes is its own named volumes: the copy and its
+/// caches.
 #[test]
 fn everything_the_proof_container_binds_is_read_only() {
     for role in Role::ALL {
         let doc = document(&loaded_plan(role));
         let mounts = mounts_in(&doc, PROOF_SERVICE);
         for wanted in [
-            "/Users/h/code/demo-slot-1:/work/tree:ro",
+            "/Users/h/code/.nunki-git/demo-slot-1:/nunki/mirror:ro",
             "/Users/h/.nunki/demo/hq/missions/m1:/work/mission:ro",
             "/Users/h/.nunki/demo/stacks/rust/prepush.sh:/work/stack/prepush.sh:ro",
             "/Users/h/advisory-db:/nunki/advisories:ro",
@@ -401,10 +428,20 @@ fn everything_the_proof_container_binds_is_read_only() {
         }
         for mount in &mounts {
             assert!(
-                mount == COPY || (mount.starts_with('/') && mount.ends_with(":ro")),
+                mount == COPY
+                    || mount == PROOF_CACHE
+                    || (mount.starts_with('/') && mount.ends_with(":ro")),
                 "{role:?}: {mount} is writable"
             );
         }
+        // Not the slot's tree, which the agent writes: the copy comes from
+        // the mirror alone.
+        assert!(
+            !mounts
+                .iter()
+                .any(|m| m.split(':').nth(1) == Some("/work/tree")),
+            "{role:?}: the proof container mounts the tree: {mounts:?}"
+        );
         for file in nunki::compose::any_agent_writable() {
             assert!(
                 mounts_of(&mounts, file).is_empty(),
@@ -421,13 +458,13 @@ fn a_plan_handing_the_copy_to_the_agent_is_refused() {
     for role in Role::ALL {
         let mut by_name = plan(role);
         by_name.volumes.push(NamedVolume {
-            name: "nunki-demo-1-proof".to_string(),
+            name: "nunki-demo-1-proof.m1.0123abcd4567".to_string(),
             at: PathBuf::from("/elsewhere"),
         });
         assert!(
             matches!(
                 generate(&by_name, &dialect()),
-                Err(ComposeError::CopyInAgent(name)) if name == "nunki-demo-1-proof"
+                Err(ComposeError::CopyInAgent(name)) if name == "nunki-demo-1-proof.m1.0123abcd4567"
             ),
             "{role:?}"
         );
@@ -449,6 +486,28 @@ fn a_plan_handing_the_copy_to_the_agent_is_refused() {
             at: PathBuf::from("/elsewhere"),
         });
         assert!(generate(&beside, &dialect()).is_ok(), "{role:?}");
+        // A cache of the proof's, by its name, wherever the agent would
+        // mount it.
+        let mut cache = plan(role);
+        cache.volumes.push(NamedVolume {
+            name: "nunki-demo-1-proof.m1.0123abcd4567.-home-agent--cargo-registry".to_string(),
+            at: PathBuf::from("/elsewhere"),
+        });
+        assert!(
+            matches!(
+                generate(&cache, &dialect()),
+                Err(ComposeError::CopyInAgent(name)) if name.ends_with("cargo-registry")
+            ),
+            "{role:?}"
+        );
+        // A role's own cache where the proof keeps its own is the role's:
+        // the proof's is told apart by its name, not by where it lands.
+        let mut own = plan(role);
+        own.volumes.push(NamedVolume {
+            name: "nunki-demo-1-cache.m1.coder.-home-agent--cargo-registry".to_string(),
+            at: PathBuf::from("/home/agent/.cargo/registry"),
+        });
+        assert!(generate(&own, &dialect()).is_ok(), "{role:?}");
     }
 }
 
@@ -463,7 +522,9 @@ fn a_plan_without_a_copy_has_no_proof_container() {
         !doc["volumes"]
             .as_mapping()
             .unwrap()
-            .contains_key(&nunki::yaml::Value::from("nunki-demo-1-proof"))
+            .contains_key(&nunki::yaml::Value::from(
+                "nunki-demo-1-proof.m1.0123abcd4567"
+            ))
     );
 }
 

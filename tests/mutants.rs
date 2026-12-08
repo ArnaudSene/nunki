@@ -1060,7 +1060,13 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
         name: "mutlive".into(),
         tree: tree.clone(),
     };
-    let volume = nunki::exec::proof_volume(&slot.name);
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
+    // The mirror exists before anything mounts it, as it does for every
+    // slot nunki makes: the proof container fetches the copy from it.
+    let mirror = nunki::git::SlotGit::open(&tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     let file = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let script_at = format!("{}/{}", nunki::run::STACK_AT, mutants::SCRIPT);
@@ -1076,7 +1082,12 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: alpine:3.20\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{proof}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20     - {script}:{script_at}:ro\n\
              \x20   tmpfs:\n\
              \x20     - /run/nunki\n\
@@ -1093,6 +1104,8 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
             tree = tree.display(),
             tree_at = nunki::run::TREE_AT,
             proof = nunki::exec::PROOF_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
             script = script.display(),
         ),
     )
@@ -7950,7 +7963,7 @@ fn ran(execs: &[Vec<String>], script: &str) -> Option<usize> {
 fn refreshed(execs: &[Vec<String>]) -> Option<usize> {
     execs.iter().position(|argv| {
         argv.iter()
-            .any(|a| a.contains("git reset --quiet --hard FETCH_HEAD"))
+            .any(|a| a.contains("transfer.fsckObjects=true fetch"))
     })
 }
 
@@ -8428,7 +8441,7 @@ fn a_campaign_called_off_resets_the_copy_and_says_so() {
             .with_exec_when("nunki-reaped", container_says("nunki-reaped 41"))
             .with_exec_when("nunki-left", container_says("nunki-left"))
             .with_exec_when(
-                "git fetch",
+                "transfer.fsckObjects=true fetch",
                 ExecOutput {
                     status: 128,
                     stdout: String::new(),
@@ -8514,7 +8527,7 @@ fn a_campaign_stopped_at_its_deadline_resets_the_copy_and_says_so() {
             .with_exec_when("nunki-reaped", container_says("nunki-reaped 41"))
             .with_exec_when("nunki-left", container_says("nunki-left"))
             .with_exec_when(
-                "git fetch",
+                "transfer.fsckObjects=true fetch",
                 ExecOutput {
                     status: 128,
                     stdout: String::new(),

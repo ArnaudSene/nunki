@@ -1100,7 +1100,13 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
     // the mounted tree — "detected dubious ownership", measured on the
     // ubuntu runner — while macOS's file sharing hides the mismatch. A real profile runs as
     // the host's uid and never asks.
-    let volume = nunki::exec::proof_volume(&slot.name);
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
+    // The mirror exists before anything mounts it, as it does for every
+    // slot nunki makes: the proof container fetches the copy from it.
+    let mirror = nunki::git::SlotGit::open(&tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     let file = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let script = project.fragment("rust").join(gate::BATTERY);
@@ -1130,7 +1136,12 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
                  \x20   image: alpine:3.20\n\
                  \x20   volumes:\n\
                  \x20     - {tree}:{tree_at}\n\
+                 \x20   command: [\"sleep\", \"600\"]\n\
+                 \x20 proof:\n\
+                 \x20   image: alpine:3.20\n\
+                 \x20   volumes:\n\
                  \x20     - {volume}:{proof}\n\
+                 \x20     - {mirror}:{mirror_at}:ro\n\
                  {mount}\
                  \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
                  git config --global --add safe.directory '*' && sleep 600\"]\n\
@@ -1145,6 +1156,8 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
                 tree = tree.display(),
                 tree_at = nunki::run::TREE_AT,
                 proof = nunki::exec::PROOF_AT,
+                mirror = mirror.display(),
+                mirror_at = nunki::exec::MIRROR_AT,
             ),
         )
         .unwrap();

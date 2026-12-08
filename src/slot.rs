@@ -593,7 +593,8 @@ pub struct Reset {
 }
 
 /// The named volumes of a slot whose names are fixed: the clean copy of
-/// `HEAD`, and those every `nunki` before per-mission state named after the
+/// `HEAD` as it was kept before the proof container, and those every `nunki`
+/// before per-mission state named after the
 /// slot alone. The per-mission ones are named after a value frozen in each
 /// mission's state ([`crate::state::MissionState::framing`]), which a
 /// mission whose folder and state are gone no longer says: a reset finds
@@ -605,7 +606,10 @@ pub struct Reset {
 /// able to clean a slot whose last profile is gone.
 pub fn volumes_of(project: &Project, slot: &Slot) -> Vec<String> {
     let mut names = vec![
-        crate::exec::proof_volume(&slot.name),
+        // The copy as every nunki before the proof container kept it: per
+        // slot, and written from an agent's container. Listed so that a reset
+        // removes it; nothing mounts it any more.
+        crate::exec::legacy_proof_volume(&slot.name),
         // The slot's own harness state, as every nunki before the state was
         // made per mission wrote it. Listed so that a reset still removes it;
         // nothing creates it any more.

@@ -1980,10 +1980,16 @@ pub fn plan(
         perimeter,
         project_services,
         prober: None,
-        // The clean copy of HEAD, its build cache with it: warmed once per
-        // slot and kept (SPEC 4.2, 4.4 gate 7), and the proof container's
-        // alone.
-        proof: Some(crate::exec::volume(&slot.name)),
+        // The proof container's own: the mission's copy of HEAD with its build
+        // cache, the slot's mirror it is brought from, and the mission's caches
+        // (SPEC 4.2, 4.4 gate 7).
+        proof: Some(proof_plan(
+            project,
+            slot,
+            &mission_of(paths),
+            framing,
+            stack,
+        )),
         start: Some((start_dir(project, &slot.name), PathBuf::from(START_AT))),
     })
 }
@@ -2101,15 +2107,81 @@ pub fn cache_volume(slot: &str, mission: &str, framing: &str, role: Role, path: 
     )
 }
 
+/// The volume the clean copy of `HEAD` is kept in, for one mission
+/// ([`proof_plan`]): the copy and its build cache (`target/`) with it, warmed
+/// once per mission and kept (SPEC 4.4, gate 7). Per mission, the owner's
+/// ruling of 2026-12-08: what a mission's own code — a `build.rs`, a test —
+/// leaves in the build cache is never read by another mission's proof. The
+/// cost, accepted: the first gate of each mission builds cold. Mounted by
+/// the proof container alone.
+pub fn proof_volume(slot: &str, mission: &str, framing: &str) -> String {
+    format!(
+        "nunki-{slot}-proof.{}.{}",
+        sanitise(mission),
+        sanitise(framing)
+    )
+}
+
+/// The volume one declared cache of the proof's is kept in, for one mission
+/// ([`proof_plan`]): never a role's ([`cache_volume`]), which that role's
+/// agent writes, and mounted by the proof container alone.
+pub fn proof_cache_volume(slot: &str, mission: &str, framing: &str, path: &str) -> String {
+    format!(
+        "nunki-{slot}-proof.{}.{}.{}",
+        sanitise(mission),
+        sanitise(framing),
+        sanitise(path)
+    )
+}
+
+/// What a slot's proof container mounts for one mission (SPEC 4.2, 4.4
+/// gate 7): the mission's copy of `HEAD`, the slot's host mirror read-only
+/// — which the copy is brought from — and the mission's own caches, at the
+/// paths `stack` and the stacks judged with it declare.
+pub fn proof_plan(
+    project: &Project,
+    slot: &Slot,
+    mission: &str,
+    framing: &str,
+    stack: &str,
+) -> crate::compose::ProofPlan {
+    let mut paths: Vec<String> = Vec::new();
+    for j in judged(project, stack) {
+        for path in project.stack_caches(&j.stack.name) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    crate::compose::ProofPlan {
+        copy: NamedVolume {
+            name: proof_volume(&slot.name, mission, framing),
+            at: PathBuf::from(crate::exec::PROOF_AT),
+        },
+        mirror: (
+            git::mirror_of(&slot.tree),
+            PathBuf::from(crate::exec::MIRROR_AT),
+        ),
+        caches: paths
+            .into_iter()
+            .map(|path| NamedVolume {
+                name: proof_cache_volume(&slot.name, mission, framing, &path),
+                at: PathBuf::from(path),
+            })
+            .collect(),
+    }
+}
+
 /// The prefixes of every per-mission volume of slot `slot`, whatever the
 /// mission, its framing or the role: what [`crate::slot::reset`] recognises
 /// as the slot's own among the volumes the engine lists, including those
 /// of a mission whose folder and state are gone.
-pub fn per_mission_prefixes(slot: &str) -> [String; 3] {
+pub fn per_mission_prefixes(slot: &str) -> [String; 4] {
     [
         format!("nunki-{slot}-harness."),
         format!("nunki-{slot}-cache."),
         format!("nunki-{slot}-security."),
+        format!("nunki-{slot}-proof."),
     ]
 }
 
