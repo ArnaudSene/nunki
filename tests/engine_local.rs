@@ -73,16 +73,34 @@ struct World {
     engine: std::sync::Arc<LocalEngine>,
 }
 
+/// What `src/lib.rs` holds in a world: `keep` returning `body`, then a
+/// comment naming the world — its temporary directory, the parent of its
+/// tree.
+///
+/// The comment makes each world's commits, and so each of its campaigns,
+/// its own. A campaign is named after content: a mission's after its
+/// touched files (`mutants::fingerprint`), one outside missions after its
+/// base commit (`offmission::campaign_id`). Two worlds that commit the same
+/// bytes in the same second make the same commit, and so the same name.
+/// The local engine runs every process on this machine, and a campaign's
+/// stop finds what to end by that name across all of them
+/// (`engine::spawn::reap_script`), so one test's read-back ended the
+/// campaign of another running beside it. A real engine scans one
+/// container's processes, and never meets another slot's.
+fn lib_rs(tree: &Path, body: &str) -> String {
+    let world = tree
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .expect("a world's tree is inside its temporary directory")
+        .to_string_lossy();
+    format!("pub fn keep(n: u8) -> bool {{\n    {body}\n}}\n// {world}\n")
+}
 fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(tree.join("src")).unwrap();
     git(&tree, &["init", "-q", "-b", "dev"]);
-    std::fs::write(
-        tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 3\n}\n",
-    )
-    .unwrap();
+    std::fs::write(tree.join("src/lib.rs"), lib_rs(&tree, "n > 3")).unwrap();
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "the code as it stands"]);
     record_base(&tree);
@@ -680,14 +698,14 @@ fn volet() -> Volet {
     git(&w.slot.tree, &["checkout", "-q", "-b", "mission/x"]);
     std::fs::write(
         w.slot.tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 4\n}\n",
+        lib_rs(&w.slot.tree, "n > 4"),
     )
     .unwrap();
     git(&w.slot.tree, &["commit", "-q", "-am", "L1"]);
     let first = git(&w.slot.tree, &["rev-parse", "HEAD"]);
     std::fs::write(
         w.slot.tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 5\n}\n",
+        lib_rs(&w.slot.tree, "n > 5"),
     )
     .unwrap();
     git(&w.slot.tree, &["commit", "-q", "-am", "volet"]);
@@ -936,11 +954,7 @@ fn a_recheck_hands_the_unchanged_files_survivors_by_name_or_their_files() {
         git(tree, &["add", "src/kept.rs"]);
         git(tree, &["commit", "-q", "-m", "kept"]);
         let campaign_head = git(tree, &["rev-parse", "HEAD"]);
-        std::fs::write(
-            tree.join("src/lib.rs"),
-            "pub fn keep(n: u8) -> bool {\n    n > 6\n}\n",
-        )
-        .unwrap();
+        std::fs::write(tree.join("src/lib.rs"), lib_rs(tree, "n > 6")).unwrap();
         git(tree, &["commit", "-q", "-am", "a second volet"]);
 
         let marks = if anywhere {
@@ -1094,11 +1108,7 @@ fn at_critical_a_volet_touching_one_file_gets_a_campaign_over_that_file_only() {
     first.chain.handed = Some(vec!["src/lib.rs".into(), "src/two.rs".into()]);
     nunki::mutants::write(&v.mission, &first).unwrap();
 
-    std::fs::write(
-        tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 6\n}\n",
-    )
-    .unwrap();
+    std::fs::write(tree.join("src/lib.rs"), lib_rs(&tree, "n > 6")).unwrap();
     git(&tree, &["commit", "-q", "-am", "volet: one file"]);
 
     let partial = nunki::mutants::Scope::Partial {
