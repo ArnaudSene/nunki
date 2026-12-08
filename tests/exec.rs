@@ -7,6 +7,12 @@
 
 mod common;
 
+/// The live proof that what an agent writes never reaches a proof: red on
+/// `dev`, green on this branch. Its own file, so that it compiles on `dev`
+/// too, as a test target of its own (see its documentation).
+#[path = "live/proof.rs"]
+mod proof_live;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
