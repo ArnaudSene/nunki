@@ -265,6 +265,11 @@ pub enum RunError {
     NotApprovedAtStart(Box<UnapprovedAtStart>),
     #[error("{0} is not a profile nunki can read back ({1}) — the next launch writes it again")]
     ProfileUnreadable(PathBuf, String),
+    #[error(
+        "{0} would be bind-mounted into the proof container and does not exist: the engine \
+         would create it empty, as root, in its place — nothing is lifted"
+    )]
+    MissingBind(PathBuf),
     /// The project's `<base>` is strictly behind `origin/<base>` as last
     /// fetched: a mission started now would start from an old base. Boxed,
     /// as [`RunError::NotApprovedAtStart`] is, for the size of what it says.
@@ -1476,6 +1481,22 @@ pub fn remount_advisories(
     Ok(added)
 }
 
+/// Whether the profile at `file` has slot `slot`'s proof container on the
+/// copy of campaigns outside missions ([`proof_off_mission`]).
+pub fn proof_is_off_mission(file: &Path, slot: &str) -> Result<bool, RunError> {
+    let text = std::fs::read_to_string(file).map_err(|e| RunError::Io(file.to_path_buf(), e))?;
+    let document: crate::yaml::Value = crate::yaml::from_str(&text)
+        .map_err(|e| RunError::ProfileUnreadable(file.to_path_buf(), e.to_string()))?;
+    let copy = format!(
+        "{}:{}",
+        proof_volume(slot, OFF_MISSION, OFF_MISSION_FRAMING),
+        crate::exec::PROOF_AT
+    );
+    Ok(document["services"][PROOF_SERVICE]["volumes"]
+        .as_sequence()
+        .is_some_and(|mounts| mounts.iter().any(|m| m.as_str() == Some(copy.as_str()))))
+}
+
 /// The mission id and the framing value the proof volumes of a campaign
 /// outside missions are named after ([`proof_plan`]): its copy is
 /// `nunki-<slot>-proof.off-mission.base`. No mission's framing is `base` —
@@ -1495,8 +1516,10 @@ pub const OFF_MISSION_FRAMING: &str = "base";
 /// rejected. Its caller refuses a slot a mission occupies, so the profile
 /// here is the one the slot's last launch wrote, and no mission is using
 /// it. Only the proof container changes: its named volumes become those
-/// [`proof_plan`] names for [`OFF_MISSION`], its binds stay — the mirror,
-/// the scripts, the databases — and the profile is lifted the way a launch
+/// [`proof_plan`] names for [`OFF_MISSION`], its binds are only what the
+/// campaign needs — the mirror and each stack's `mutation.sh`, read-only, and
+/// never a mission's folder; a missing source is refused —
+/// and the profile is lifted the way a launch
 /// lifts it ([`relift`]), which recreates the proof container on them. The
 /// next launch writes the slot's profile again, for its mission, after
 /// ending any campaign in flight (`end_campaign_before_switching`).
@@ -1522,13 +1545,41 @@ pub fn proof_off_mission(
             "it has no proof container".to_string(),
         ));
     };
-    // Its binds stay, and none of the mission's named volumes does.
-    volumes.retain(|v| v.as_str().is_some_and(|m| m.starts_with('/')));
-    for (i, volume) in own.volumes().enumerate() {
-        volumes.insert(
-            i,
-            crate::yaml::Value::String(format!("{}:{}", volume.name, volume.at.display())),
-        );
+    // What the campaign needs and nothing else, read-only: the mirror its
+    // copy is brought from, and each stack's `mutation.sh`. No mission's
+    // folder, no database, no rulings: none of the last mission's binds
+    // survive. A source that is missing is refused here, for the engine
+    // would create it, empty and as root.
+    let mut binds: Vec<(PathBuf, PathBuf)> = vec![own.mirror.clone()];
+    binds.extend(
+        stack_scripts(project, stack)
+            .into_iter()
+            .filter(|(host, _)| {
+                host.file_name()
+                    .is_some_and(|n| n == crate::mutants::SCRIPT)
+            }),
+    );
+    for (host, _) in &binds {
+        if !host.exists() {
+            return Err(RunError::MissingBind(host.clone()));
+        }
+    }
+    let kept_out = crate::forge::kept_out(&project.home);
+    for (host, _) in &binds {
+        crate::compose::refuse_exposing(host, &kept_out)?;
+    }
+    volumes.clear();
+    for volume in own.volumes() {
+        volumes.push(crate::yaml::Value::String(format!(
+            "{}:{}",
+            volume.name,
+            volume.at.display()
+        )));
+    }
+    for (host, at) in &binds {
+        volumes.push(crate::yaml::Value::String(crate::compose::mount(
+            host, at, "ro",
+        )));
     }
     if document.get("volumes").is_none()
         && let Some(top) = document.as_mapping_mut()

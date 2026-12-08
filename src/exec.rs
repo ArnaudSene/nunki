@@ -77,6 +77,12 @@ pub enum ExecError {
          where it is"
     )]
     CampaignInFlight { slot: String, since: String },
+    #[error(
+        "slot {0:?}'s proof container is set up for campaigns outside missions, whose copy \
+         only the base's code may reach: its HEAD, the last mission's tip, is not brought \
+         there. The next launch on the slot sets the proof up for its mission again"
+    )]
+    HeadOutsideMissions(String),
     #[error(transparent)]
     Engine(#[from] EngineError),
     #[error(transparent)]
@@ -117,6 +123,7 @@ pub fn run(
     let at = match on {
         On::Proof => {
             refuse_under_a_campaign(project, slot)?;
+            refuse_head_outside_missions(&file, slot)?;
             before_a_proof(&engine, &file, &compose_project)?;
             let head = git::slot_head(&slot.tree)?;
             refresh_at(
@@ -163,6 +170,54 @@ pub fn proof_spawner(
         &crate::compose::project_name(&project.session(), slot)?,
         PROOF_SERVICE,
     ))
+}
+
+/// Run `argv` in the slot's proof container, on the copy **as it stands**,
+/// without bringing it to any commit: for what reads a stack's own script
+/// there ([`crate::mutants::unnamed`]) between the refresh of a campaign and
+/// its launch. Through [`run`], every such read would bring the copy back
+/// to the slot's `HEAD`: for a campaign outside missions, after its refresh
+/// to the base, that is the last mission's tip, run in the copy only the
+/// base's code may reach.
+///
+/// Everything else [`run`] holds still holds: the profile is lifted if it
+/// is down, a campaign in flight is not disturbed, and no process of an
+/// agent's run is left beside it ([`before_a_proof`]).
+pub fn read_in_proof(
+    project: &Project,
+    slot: &Slot,
+    engine: Arc<dyn Engine>,
+    argv: &[String],
+) -> Result<ExecOutput, ExecError> {
+    let file = crate::run::profile_path(project, &slot.name);
+    if !file.is_file() {
+        return Err(ExecError::NoProfile(slot.name.clone()));
+    }
+    let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
+    lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
+    refuse_under_a_campaign(project, slot)?;
+    before_a_proof(&engine, &file, &compose_project)?;
+    let mut wrapped = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        "cd \"$0\" && exec \"$@\"".to_string(),
+        PROOF_AT.to_string(),
+    ];
+    wrapped.extend(argv.iter().cloned());
+    Ok(engine.exec(&file, &compose_project, PROOF_SERVICE, &wrapped)?)
+}
+
+/// Refuse to bring the copy to the slot's `HEAD` while the slot's proof
+/// container mounts the copy of campaigns outside missions
+/// ([`crate::run::proof_off_mission`]): only the base's code, which the
+/// human merged, ever reaches that copy, and the slot's `HEAD` is the last
+/// mission's tip. The next launch writes the slot's profile for its own
+/// mission again.
+fn refuse_head_outside_missions(file: &std::path::Path, slot: &Slot) -> Result<(), ExecError> {
+    if crate::run::proof_is_off_mission(file, &slot.name).map_err(Box::new)? {
+        return Err(ExecError::HeadOutsideMissions(slot.name.clone()));
+    }
+    Ok(())
 }
 
 /// What runs before any proof plays in the copy: no process of an agent's
@@ -237,6 +292,7 @@ pub fn refresh(project: &Project, slot: &Slot, engine: Arc<dyn Engine>) -> Resul
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
+    refuse_head_outside_missions(&file, slot)?;
     before_a_proof(&engine, &file, &compose_project)?;
     let head = git::slot_head(&slot.tree)?;
     refresh_at(
@@ -326,6 +382,30 @@ pub fn copy_caches(project: &Project) -> Vec<String> {
     caches
 }
 
+/// Of `caches`, those the copy keeps at `commit`, and those it does not:
+/// a cache path the commit tracks any file under is cleaned like the rest
+/// of the copy. Spared whole, the files a proof planted beside the tracked
+/// ones — a `.gitattributes` among them — would be neither cleaned nor
+/// reported. Read on the host, in the slot's mirror, which only `nunki`
+/// writes ([`git::SlotGit`]).
+pub fn caches_kept(
+    mirror: &git::SlotGit,
+    commit: &str,
+    caches: &[String],
+) -> Result<(Vec<String>, Vec<String>), ExecError> {
+    let mut kept = Vec::new();
+    let mut lost = Vec::new();
+    for path in caches {
+        let tracked = mirror.run(&["ls-tree", "-r", "--name-only", commit, "--", path])?;
+        if tracked.is_empty() {
+            kept.push(path.clone());
+        } else {
+            lost.push(path.clone());
+        }
+    }
+    Ok((kept, lost))
+}
+
 /// Bring the copy to `commit`, which the slot's host mirror must hold, and
 /// check that what it holds afterwards is that commit's tree, byte for
 /// byte. `rev` is what the caller asked for, named when it cannot be found.
@@ -385,6 +465,16 @@ fn refresh_at(
             rev: rev.to_string(),
             commit: commit.to_string(),
         })?;
+    let (kept, lost) = caches_kept(&mirror, commit, caches)?;
+    // Said once per refresh, where a human reads what `nunki` does: a cache
+    // that stops being kept is a slower proof, and should not be a mystery.
+    for path in &lost {
+        eprintln!(
+            "nunki: {} tracks files under {path}, which the stack declares as a cache: it \
+             is cleaned like the rest of the copy, not kept",
+            &commit[..12.min(commit.len())]
+        );
+    }
     let out = engine.exec(
         file,
         compose_project,
@@ -392,7 +482,7 @@ fn refresh_at(
         &[
             "/bin/sh".to_string(),
             "-c".to_string(),
-            refresh_script(commit, &content, caches),
+            refresh_script(commit, &content, &kept),
         ],
     )?;
     if out.ok() {
@@ -411,23 +501,31 @@ fn refresh_at(
 
 /// The script [`refresh_at`] runs in the proof container: the copy's `.git`
 /// rebuilt, `commit` fetched from the mirror into it and checked out, and its
-/// tree checked to be `content`. Public so that a test can read what is run
-/// without a container.
-pub fn refresh_script(commit: &str, content: &str, caches: &[String]) -> String {
-    // Each cache path the stack declares, by name and anchored at the copy's
-    // root: the only thing a clean spares, and the only untracked thing the
-    // final check allows. Never the project's own ignore rules, which a
-    // proof can write (`-x`).
-    let spared: String = caches
+/// tree checked to be `content`. `spared` are the cache paths the copy keeps
+/// ([`caches_kept`]). Public so that a test can read what is run without a
+/// container.
+pub fn refresh_script(commit: &str, content: &str, spared: &[String]) -> String {
+    // Each cache path kept, by name and anchored at the copy's root: the only
+    // thing a clean spares, and the only untracked thing the final check
+    // allows. Never the project's own ignore rules, which a proof can write
+    // (`-x`).
+    let excluded: String = spared
         .iter()
         .map(|path| format!(" -e {}", quote(&format!("/{path}/"))))
         .collect();
-    let allowed: String = caches
+    let allowed: String = spared
         .iter()
         .map(|path| format!(" --exclude={}", quote(&format!("/{path}/"))))
         .collect();
+    // And what `find` leaves alone: the copy's `.git` and the same caches.
+    let pruned: String = spared
+        .iter()
+        .map(|path| format!(" -o -path {}", quote(&format!("{PROOF_AT}/{path}"))))
+        .collect();
     format!(
         "set -eu\n\
+         PATH=/usr/bin:/bin\n\
+         export PATH\n\
          mirror={MIRROR_AT}\n\
          copy={PROOF_AT}\n\
          if [ ! -d \"$mirror/objects\" ] || [ ! -r \"$mirror/objects\" ]; then\n\
@@ -442,17 +540,23 @@ pub fn refresh_script(commit: &str, content: &str, caches: &[String]) -> String 
          -c safe.directory=\"$mirror\" -c safe.directory=\"$copy\" \"$@\"\n\
          }}\n\
          c() {{ g --git-dir=\"$copy/.git\" --work-tree=\"$copy\" \"$@\"; }}\n\
+         tidy() {{\n\
+         \x20 find \"$copy\" -mindepth 1 \\( -path \"$copy/.git\"{pruned} \\) -prune -o \"$@\"\n\
+         }}\n\
          format=$(g --git-dir=\"$mirror\" rev-parse --show-object-format)\n\
          if [ -e \"$copy/.git\" ] || [ -L \"$copy/.git\" ]; then\n\
          \x20 chmod -R u+rwx \"$copy/.git\" 2>/dev/null || true\n\
          \x20 rm -rf \"$copy/.git\"\n\
          fi\n\
          g init --quiet --template= --object-format=\"$format\" \"$copy\"\n\
-         c clean -qffdx{spared}\n\
+         chmod u+rwx \"$copy\"\n\
+         tidy -type d ! -perm -700 -exec chmod u+rwx {{}} ';' \
+         -o ! -type f ! -type d ! -type l -exec rm -f {{}} ';'\n\
+         c clean -qffdx{excluded}\n\
          c -c transfer.fsckObjects=true fetch --quiet --no-tags --no-write-fetch-head \
          \"$mirror\" {wanted}\n\
          c checkout --quiet --force --detach {commit}\n\
-         c clean -qffdx{spared}\n\
+         c clean -qffdx{excluded}\n\
          test \"$(c rev-parse HEAD)\" = {commit}\n\
          test \"$(c rev-parse 'HEAD^{{tree}}')\" = {content}\n\
          c update-index -q --really-refresh\n\
@@ -462,6 +566,12 @@ pub fn refresh_script(commit: &str, content: &str, caches: &[String]) -> String 
          \x20 echo \"the copy holds files outside the commit and its declared caches:\" >&2\n\
          \x20 echo \"$extra\" >&2\n\
          \x20 exit 4\n\
+         fi\n\
+         odd=$(tidy ! -type f ! -type d ! -type l -print)\n\
+         if [ -n \"$odd\" ]; then\n\
+         \x20 echo \"the copy holds entries that are neither files, directories nor links:\" >&2\n\
+         \x20 echo \"$odd\" >&2\n\
+         \x20 exit 5\n\
          fi\n",
         wanted = quote(&format!("+{commit}:refs/nunki/proof")),
         commit = quote(commit),

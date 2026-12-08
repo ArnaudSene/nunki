@@ -4679,6 +4679,11 @@ fn a_campaign_outside_missions_gets_a_copy_and_caches_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let project = with_caches(dir.path());
     let slot = slot_at(dir.path());
+    // The mirror, as every slot nunki makes has one, and the stack's
+    // campaign script, as `nunki init` writes it.
+    std::fs::create_dir_all(nunki::git::mirror_of(&slot.tree)).unwrap();
+    let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
     let header = header_with(with_services());
     let (plan, before) = profile_for(&project, &slot, &header, Role::Coder);
     let file = run::profile_path(&project, &slot.name);
@@ -4745,14 +4750,46 @@ fn a_campaign_outside_missions_gets_a_copy_and_caches_of_its_own() {
             "{name}"
         );
     }
-    // The proof's binds, and the agent, untouched.
+    // The proof's binds are what the campaign needs and nothing else, all
+    // read-only: the mirror, and the stack's `mutation.sh`. None of the
+    // last mission's: its folder above all, which it did bind before.
     let binds = |doc: &nunki::yaml::Value| -> Vec<String> {
         mounts(doc, nunki::compose::PROOF_SERVICE)
             .into_iter()
             .filter(|m| m.starts_with('/'))
             .collect()
     };
-    assert_eq!(binds(&after), binds(&before));
+    let mission_folder = nunki::mission::dir::Paths::of(&project.hq_root, "m1").dir;
+    assert!(
+        binds(&before)
+            .iter()
+            .any(|m| m.starts_with(&*mission_folder.to_string_lossy())),
+        "{:?}",
+        binds(&before)
+    );
+    assert_eq!(
+        binds(&after),
+        vec![
+            format!(
+                "{}:{}:ro",
+                nunki::git::mirror_of(&slot.tree).display(),
+                nunki::exec::MIRROR_AT
+            ),
+            format!(
+                "{}:{}/{}:ro",
+                script.display(),
+                run::STACK_AT,
+                nunki::mutants::SCRIPT
+            ),
+        ]
+    );
+    assert!(
+        !binds(&after)
+            .iter()
+            .any(|m| m.contains("/work/mission") || m.contains(&*mission_folder.to_string_lossy())),
+        "{:?}",
+        binds(&after)
+    );
     assert_eq!(
         mounts(&after, nunki::compose::AGENT_SERVICE),
         mounts(&before, nunki::compose::AGENT_SERVICE)
@@ -4784,5 +4821,31 @@ fn a_profile_with_no_proof_container_is_not_used_outside_missions() {
     let engine = nunki::engine::fake::FakeEngine::default();
     let err = run::proof_off_mission(&engine, &project, &slot, "rust").unwrap_err();
     assert!(err.to_string().contains("no proof container"), "{err}");
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+}
+
+/// A bind source that is missing is refused, not lifted: the engine would
+/// create it, empty and as root. The profile is left as it was.
+#[test]
+fn a_campaign_outside_missions_refuses_a_bind_source_that_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let (plan, _) = profile_for(&project, &slot, &header, Role::Coder);
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
+    std::fs::write(&file, &written).unwrap();
+    assert!(!nunki::git::mirror_of(&slot.tree).exists());
+
+    let err = run::proof_off_mission(&engine, &project, &slot, "rust").unwrap_err();
+
+    assert!(
+        matches!(&err, run::RunError::MissingBind(path) if *path == nunki::git::mirror_of(&slot.tree)),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
     assert!(engine.calls().is_empty(), "{:?}", engine.calls());
 }

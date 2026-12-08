@@ -3151,12 +3151,15 @@ pub fn unnamed(
         .filter(|j| named.get(&j.stack.name).is_some_and(|n| !n.is_empty()))
     {
         let at = format!("{}/{SCRIPT}", j.scripts_at);
-        let script = crate::exec::run(
+        // As the copy stands: read between a campaign's refresh and its
+        // launch, it must not bring the copy to any other commit — for a
+        // campaign outside missions, the slot's HEAD is the last mission's
+        // tip ([`crate::exec::read_in_proof`]).
+        let script = crate::exec::read_in_proof(
             project,
             slot,
             engine.clone(),
             &["cat".to_string(), at.clone()],
-            crate::exec::On::Proof,
         )?;
         if !script.ok() {
             return Ok(Some(format!(
@@ -3642,7 +3645,7 @@ fn read_back_into(
                         Progress::Overrun {
                             minutes: running.deadline_minutes,
                             survivors,
-                            reset: reset_copy(project, slot, engine),
+                            reset: reset_copy(project, slot, engine, &running),
                         }
                     }
                 }
@@ -3882,8 +3885,11 @@ pub fn reset_said(reset: &Reset) -> String {
 }
 
 /// Put the clean copy back to its commit after a confirmed stop, by the
-/// refresh every door into it already uses ([`crate::exec::refresh`]): a
-/// campaign stopped midway may have left a mutated file in place.
+/// refresh every door into it already uses: a campaign stopped midway may
+/// have left a mutated file in place. A mission's campaign brings it back
+/// to the slot's `HEAD` ([`crate::exec::refresh`]); a campaign outside
+/// missions to the commit it ran on, the base ([`crate::exec::refresh_to`]),
+/// and never to the slot's `HEAD`, which is the last mission's tip.
 ///
 /// Only once the record is forgotten — the refresh refuses a copy a
 /// campaign owns.
@@ -3891,8 +3897,13 @@ pub(crate) fn reset_copy(
     project: &crate::project::Project,
     slot: &crate::slot::Slot,
     engine: std::sync::Arc<dyn crate::engine::Engine>,
+    running: &Running,
 ) -> Reset {
-    match crate::exec::refresh(project, slot, engine) {
+    let reset = match &running.off_mission {
+        None => crate::exec::refresh(project, slot, engine),
+        Some(_) => crate::exec::refresh_to(project, slot, engine, &running.head, &running.head),
+    };
+    match reset {
         Ok(()) => Reset::Done,
         Err(e) => Reset::Failed(e.to_string()),
     }
@@ -4035,7 +4046,7 @@ pub fn cancel(
             forget_running(&project.hq_root, &slot.name)?;
             Ok(Cancelled::Stopped {
                 survivors,
-                reset: reset_copy(project, slot, engine),
+                reset: reset_copy(project, slot, engine, &running),
             })
         }
         Presence::Paused => Err(MutantsError::Paused),

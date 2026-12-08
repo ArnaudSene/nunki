@@ -2062,7 +2062,7 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
         &script,
         format!(
             "#!/bin/sh\n{}\n\
-             {{ env | grep '^NUNKI_BASE=\\|^NUNKI_MUTATION_NAMES=' | sort; printf 'arg %s\\n' \"$@\"; }} > nunki-owed.tmp\n\
+             {{ env | grep '^NUNKI_BASE=\\|^NUNKI_MUTATION_NAMES=' | sort; printf 'arg %s\\n' \"$@\"; printf 'head %s\\n' \"$(git rev-parse HEAD)\"; }} > nunki-owed.tmp\n\
              mv nunki-owed.tmp nunki-owed.txt\n\
              [ -n \"${{NUNKI_MUTATION_NAMES:-}}\" ] || printf '%s\\n' '{{\"id\":\"a\",\"file\":\"src/lib.rs\",\"line\":2,\"description\":\"replace > with ==\"}}'\n\
              printf '%s\\n' '{{\"id\":\"b\",\"file\":\"src/lib.rs\",\"line\":2,\"description\":\"replace > with <\"}}'\n\
@@ -2117,7 +2117,10 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
         "{err}"
     );
     run(nunki::offmission::Form::Whole).unwrap();
-    said();
+    let whole = said();
+    // Each form runs on the base, in the copy of campaigns outside
+    // missions, and never on the slot's HEAD, the last mission's tip.
+    assert!(whole.contains(&format!("head {dev}\n")), "{whole}");
     assert!(read_back().is_some());
     let before = nunki::offmission::read_debt(&project.hq_root).unwrap();
     assert_eq!(before.owed.len(), 2);
@@ -2138,6 +2141,11 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
     assert_eq!(filed.owed, Some(vec!["a".to_string(), "b".to_string()]));
     let owed = said();
     assert!(owed.contains(&format!("NUNKI_BASE={dev}\n")), "{owed}");
+    // Told the base, and run on it: reading the stack's script before the
+    // launch does not bring the copy back to the slot's HEAD.
+    let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
+    assert_ne!(slot_head, dev, "the slot's own branch is ahead of the base");
+    assert!(owed.contains(&format!("head {dev}\n")), "{owed}");
     assert!(
         owed.contains("NUNKI_MUTATION_NAMES=[\"a\",\"b\"]\n"),
         "{owed}"
@@ -2498,6 +2506,13 @@ fn an_object_fsck_refuses_does_not_enter_the_copy() {
 fn the_refresh_runs_git_with_nothing_it_did_not_set() {
     let script = exec::refresh_script("c0ffee", "7ree", &["target".to_string()]);
     for wanted in [
+        // The script's own commands, `find`, `rm` and `chmod` among them,
+        // from the system's directories only.
+        "PATH=/usr/bin:/bin\nexport PATH\n",
+        "-o -path '/work/proof/target'",
+        "-type d ! -perm -700 -exec chmod u+rwx {} ';'",
+        "! -type f ! -type d ! -type l -exec rm -f {} ';'",
+        "odd=$(tidy ! -type f ! -type d ! -type l -print)",
         "/usr/bin/env -i PATH=/usr/bin:/bin",
         "GIT_CONFIG_NOSYSTEM=1",
         "GIT_CONFIG_GLOBAL=/dev/null",
@@ -2623,4 +2638,173 @@ fn a_stack_that_declares_no_cache_keeps_nothing_in_the_copy() {
     exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
 
     assert!(!w.proof.join("target").exists());
+}
+
+/// A campaign outside missions stopped at its deadline is put back to the
+/// commit it ran on, the base: never to the slot's `HEAD`, the last
+/// mission's tip, which no step of a campaign outside missions may bring
+/// into its copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_campaign_outside_missions_stopped_at_its_deadline_is_put_back_to_the_base() {
+    let v = volet();
+    let mut project = v.project.clone();
+    project.root = v.w.slot.tree.with_file_name("tree-project.git");
+    let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
+    std::fs::write(&script, "#!/bin/sh\nsleep 60\n").unwrap();
+    let dev = git(&project.root, &["rev-parse", "dev"]);
+    let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
+    assert_ne!(dev, slot_head);
+
+    nunki::offmission::run(
+        &project,
+        &v.w.slot,
+        v.engine.clone(),
+        "rust",
+        &nunki::offmission::Asked {
+            base: "dev",
+            form: nunki::offmission::Form::Whole,
+            minutes: 1,
+        },
+    )
+    .unwrap();
+    let mut running = nunki::mutants::read_running(&project.hq_root, &v.w.slot.name)
+        .unwrap()
+        .expect("filed in flight");
+    let _reaper = Reaper(format!("mutants-{}", running.fingerprint));
+    // Started long ago: past its one-minute deadline.
+    running.started_at = "2026-01-01T00:00:00Z".to_string();
+    nunki::mutants::write_running(&project.hq_root, &v.w.slot.name, &running).unwrap();
+
+    let progress =
+        nunki::mutants::read_back_off_mission(&project, &v.w.slot, v.engine.clone()).unwrap();
+
+    match progress {
+        Some(nunki::mutants::Progress::Overrun { reset, .. }) => {
+            assert_eq!(reset, nunki::mutants::Reset::Done)
+        }
+        other => panic!("expected a campaign stopped at its deadline, got {other:?}"),
+    }
+    assert_eq!(git(&v.w.proof, &["rev-parse", "HEAD"]), dev);
+}
+
+/// Only regular files, directories and links the commit holds survive a
+/// refresh: `git clean` and `ls-files --others` see neither a FIFO nor a
+/// socket, so the refresh removes every entry of another type itself, at
+/// the copy's root and in a directory the commit tracks alike. A FIFO named
+/// `build.rs` is what the security agent kept through a refresh that
+/// exited 0.
+#[test]
+fn a_fifo_or_a_socket_a_proof_left_does_not_survive_a_refresh() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let planted = [
+        w.proof.join("build.rs"),
+        w.proof.join("src/pipe"),
+        w.proof.join("sock"),
+        w.proof.join("src/sock"),
+    ];
+    for fifo in &planted[..2] {
+        let made = Command::new("mkfifo").arg(fifo).status().unwrap();
+        assert!(made.success());
+    }
+    let _listeners: Vec<_> = planted[2..]
+        .iter()
+        .map(|at| std::os::unix::net::UnixListener::bind(at).unwrap())
+        .collect();
+    for at in &planted {
+        assert!(
+            std::fs::symlink_metadata(at).is_ok(),
+            "{} was not made",
+            at.display()
+        );
+    }
+    // Git does not see them: the gap this closes.
+    assert_eq!(
+        git(
+            &w.proof,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    for at in &planted {
+        assert!(
+            std::fs::symlink_metadata(at).is_err(),
+            "{} survived the refresh",
+            at.display()
+        );
+    }
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A directory a proof made unreadable — mode `0111`, which git cannot list
+/// — is given back its owner's permissions and removed, and the refresh
+/// exits 0. Before, the first clean failed on it, and so did every later
+/// refresh, until the slot was reset.
+#[test]
+fn a_directory_a_proof_made_unreadable_is_removed_and_the_refresh_passes() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let locked = w.proof.join("locked");
+    std::fs::create_dir_all(locked.join("inner")).unwrap();
+    std::fs::write(locked.join("inner/f"), "planted\n").unwrap();
+    // Under a tracked directory too.
+    let deep = w.proof.join("src/locked");
+    std::fs::create_dir_all(&deep).unwrap();
+    for dir in [&locked, &deep] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o111)).unwrap();
+    }
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone())
+        .unwrap_or_else(|e| panic!("the refresh did not pass: {e}"));
+
+    assert!(!locked.exists());
+    assert!(!deep.exists());
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A cache path the commit tracks any file under is not spared whole: the
+/// files planted beside the tracked ones — a `.gitattributes` among them —
+/// are cleaned like the rest of the copy, and the refresh says which path
+/// lost its cache. Spared, they were neither cleaned nor reported.
+#[test]
+fn a_cache_path_the_commit_tracks_files_under_is_cleaned_like_the_rest() {
+    let w = world();
+    // The commit tracks a file under `target`, which the stack declares.
+    std::fs::create_dir_all(w.slot.tree.join("target")).unwrap();
+    std::fs::write(w.slot.tree.join("target/tracked.txt"), "tracked\n").unwrap();
+    git(&w.slot.tree, &["add", "-f", "target/tracked.txt"]);
+    git(
+        &w.slot.tree,
+        &["commit", "-q", "-m", "a file under the cache path"],
+    );
+    let head = git(&w.slot.tree, &["rev-parse", "HEAD"]);
+    let mirror = nunki::git::SlotGit::open(&w.slot.tree).unwrap();
+    assert_eq!(
+        exec::caches_kept(&mirror, &head, &exec::copy_caches(&w.project)).unwrap(),
+        (Vec::<String>::new(), vec!["target".to_string()])
+    );
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::write(w.proof.join("target/.gitattributes"), "* text eol=crlf\n").unwrap();
+    std::fs::write(w.proof.join("target/planted"), "planted\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert!(!w.proof.join("target/.gitattributes").exists());
+    assert!(!w.proof.join("target/planted").exists());
+    assert_eq!(
+        std::fs::read_to_string(w.proof.join("target/tracked.txt")).unwrap(),
+        "tracked\n"
+    );
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+    // A cache path the commit does not track stays a cache.
+    let base = git(&w.slot.tree, &["rev-parse", "HEAD~1"]);
+    assert_eq!(
+        exec::caches_kept(&mirror, &base, &exec::copy_caches(&w.project)).unwrap(),
+        (vec!["target".to_string()], Vec::<String>::new())
+    );
 }
