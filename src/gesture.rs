@@ -155,6 +155,16 @@ pub(crate) fn spare_under_lock(
 /// where one half can still answer and the other cannot — and the sidecar
 /// exists to fence the agent, so nothing is gained by leaving it running.
 ///
+/// The proof container goes with them, and a campaign in flight in it is
+/// frozen, as it was when it lived in the agent's container. The proof
+/// container lives in the sidecar's namespace, whose resolver is frozen with
+/// the sidecar: left running, it would build and mutate with its way out
+/// half-cut, and come back with a measure of that. And a held mission spends
+/// nothing. A frozen campaign is read back as in flight, never as overrun;
+/// unfrozen, its deadline is wall time again, the frozen minutes included,
+/// and one past it is stopped and recorded as stopped
+/// ([`crate::mutants::read_back`]).
+///
 /// There is no `unfreeze` beside it: `resume` unfreezes, because unfreezing
 /// and lifting a hold are one gesture to the human, and because only one
 /// place should decide that a container is frozen before asking the engine
@@ -165,7 +175,7 @@ pub fn pause(
     engine: Arc<dyn Engine>,
 ) -> Result<MissionState, GestureError> {
     let (state, file, compose_project) = target(project, id)?;
-    engine.pause(&file, &compose_project, &crate::run::SERVICES)?;
+    engine.pause(&file, &compose_project, &crate::run::services_in(&file))?;
     Ok(state)
 }
 
@@ -245,7 +255,7 @@ pub fn resume(
     {
         let file = crate::run::profile_path(project, &state.slot);
         let compose_project = crate::compose::project_name(&project.session(), &state.slot)?;
-        engine.unpause(&file, &compose_project, &crate::run::SERVICES)?;
+        engine.unpause(&file, &compose_project, &crate::run::services_in(&file))?;
     }
     Ok(lifted)
 }
@@ -263,7 +273,7 @@ pub fn kill(
     engine: Arc<dyn Engine>,
 ) -> Result<MissionState, GestureError> {
     let (state, file, compose_project) = target(project, id)?;
-    engine.kill(&file, &compose_project, &crate::run::SERVICES)?;
+    engine.kill(&file, &compose_project, &crate::run::services_in(&file))?;
     Ok(state)
 }
 

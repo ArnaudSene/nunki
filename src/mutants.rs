@@ -2183,7 +2183,7 @@ fn settle(log: &Path, why: &str) -> Result<String, MutantsError> {
 /// The survivors a campaign's log names, **with no outcome** and no refusal.
 ///
 /// An outcome is never read from the log. The log is what the stack's script
-/// printed inside the agent's container, and an `equivalent` in it would land
+/// printed inside the proof container, and an `equivalent` in it would land
 /// in the HQ's file with no human having given it — the one outcome no
 /// machine may give (SPEC 4.4). The rulings a new campaign carries come from
 /// the HQ's previous file, in [`record_finished`], and from nowhere else.
@@ -3793,7 +3793,7 @@ fn read_ended(
 /// `None` when no campaign is filed.
 ///
 /// It does **not** forget the campaign. Its one caller, `run::launch`,
-/// removes the agent's container right after, and every process in it ends
+/// removes the proof container right after, and every process in it ends
 /// with it — so a leftover here does not fail the switch, and the record is
 /// forgotten only once that container is removed (`run::switch_out`), never
 /// before: until then, something of the campaign may still be writing in
@@ -3899,21 +3899,17 @@ pub(crate) fn reset_copy(
 }
 
 /// The spawner that reaches the campaign `running` describes, in this slot's
-/// agent container.
+/// proof container ([`crate::exec::proof_spawner`]).
 pub(crate) fn spawner_of(
     project: &crate::project::Project,
     slot: &crate::slot::Slot,
     engine: std::sync::Arc<dyn crate::engine::Engine>,
     running: &Running,
 ) -> Result<crate::engine::spawn::ContainerSpawner, MutantsError> {
-    Ok(crate::engine::spawn::ContainerSpawner::new(
-        engine,
-        crate::run::profile_path(project, &slot.name),
-        &crate::compose::project_name(&project.session(), &slot.name)
-            .map_err(|e| MutantsError::Exec(crate::exec::ExecError::Compose(e)))?,
-        crate::compose::AGENT_SERVICE,
+    Ok(
+        crate::exec::proof_spawner(project, &slot.name, engine)?
+            .identified_by(&running.fingerprint),
     )
-    .identified_by(&running.fingerprint))
 }
 
 /// Record the campaign `running` describes as incomplete, from what its log
@@ -4171,8 +4167,6 @@ pub fn campaign(
     let fork = crate::gate::fork_point(&slot.tree, asked.base)
         .map_err(|e| MutantsError::Launch(e.to_string()))?;
     let want = on.fingerprint.clone();
-    let compose_project = crate::compose::project_name(&project.session(), &slot.name)
-        .map_err(|e| MutantsError::Exec(crate::exec::ExecError::Compose(e)))?;
 
     if let Some(progress) = read_back(project, slot, engine.clone(), dir)? {
         return Ok(progress);
@@ -4330,13 +4324,7 @@ pub fn campaign(
     // them dead. Gate 7 then sends a coder back for mutants that no longer
     // exist, and nothing in the flow can tell: the file says what it says.
     std::fs::write(&log, "").map_err(|e| MutantsError::Io(log.clone(), e))?;
-    let spawner = crate::engine::spawn::ContainerSpawner::new(
-        engine,
-        crate::run::profile_path(project, &slot.name),
-        &compose_project,
-        crate::compose::AGENT_SERVICE,
-    )
-    .identified_by(&want);
+    let spawner = crate::exec::proof_spawner(project, &slot.name, engine)?.identified_by(&want);
     let spawned = spawner
         .spawn(&launched, &log)
         .map_err(|e| MutantsError::Launch(e.to_string()))?;

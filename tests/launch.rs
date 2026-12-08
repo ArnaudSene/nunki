@@ -492,6 +492,7 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
                 .unwrap(),
             )),
             prober: None,
+            proof: None,
             start: None,
         }
     };
@@ -775,6 +776,7 @@ fn live_the_security_profile_writes_only_what_the_stack_declared() {
             perimeter,
             project_services: None,
             prober: None,
+            proof: None,
             start: None,
         };
         std::fs::write(&file, generate(&plan, docker.dialect()).unwrap()).unwrap();

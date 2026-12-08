@@ -236,7 +236,7 @@ fn a_stop_really_ends_a_detached_process() {
     let spec = w.engine.detached_command(
         Path::new("profile"),
         "local",
-        "agent",
+        nunki::compose::PROOF_SERVICE,
         &["-w".into(), nunki::exec::PROOF_AT.into()],
         &["sh".into(), "-c".into(), "sleep 120".into()],
     );
@@ -247,7 +247,11 @@ fn a_stop_really_ends_a_detached_process() {
     assert_eq!(w.engine.running(), vec![pid], "it never started");
 
     w.engine
-        .stop(Path::new("profile"), "local", &["agent"])
+        .stop(
+            Path::new("profile"),
+            "local",
+            &[nunki::compose::PROOF_SERVICE],
+        )
         .unwrap();
 
     // Signalled, then reaped: the kill is asynchronous, so the check waits
@@ -259,6 +263,78 @@ fn a_stop_really_ends_a_detached_process() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("the process outlived the container it was in");
+}
+
+/// The local engine mounts the copy in the proof container alone, as a
+/// generated profile does, and refuses a command that works in it through
+/// any other service — an `exec` and a detached spawn alike. So every test in
+/// this file that reaches the copy through a door that named the agent's
+/// service would go red here rather than pass on a directory that, in a
+/// real agent's container, is the image's empty `/work/proof`.
+#[test]
+fn a_command_in_the_copy_through_the_agents_service_is_refused() {
+    let w = world();
+    let in_copy = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("cd {} && pwd", nunki::exec::PROOF_AT),
+    ];
+    let refused = w
+        .engine
+        .exec(
+            Path::new("profile"),
+            "local",
+            nunki::compose::AGENT_SERVICE,
+            &in_copy,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("does not mount /work/proof"), "{refused}");
+    let ran = w
+        .engine
+        .exec(
+            Path::new("profile"),
+            "local",
+            nunki::compose::PROOF_SERVICE,
+            &in_copy,
+        )
+        .unwrap();
+    assert!(ran.ok(), "{ran:?}");
+    // The tree is every container's, the agent's included.
+    let in_tree = vec![
+        "test".to_string(),
+        "-d".to_string(),
+        nunki::run::TREE_AT.to_string(),
+    ];
+    assert!(
+        w.engine
+            .exec(
+                Path::new("profile"),
+                "local",
+                nunki::compose::AGENT_SERVICE,
+                &in_tree
+            )
+            .unwrap()
+            .ok()
+    );
+
+    let log = w._dir.path().join("detached.log");
+    let spec = w.engine.detached_command(
+        Path::new("profile"),
+        "local",
+        nunki::compose::AGENT_SERVICE,
+        &["-w".into(), nunki::exec::PROOF_AT.into()],
+        &["true".into()],
+    );
+    assert!(nunki::engine::local::detach(&w.engine, &spec, &log).is_err());
+    let spec = w.engine.detached_command(
+        Path::new("profile"),
+        "local",
+        nunki::compose::AGENT_SERVICE,
+        &[],
+        &["ls".into(), nunki::exec::PROOF_AT.into()],
+    );
+    assert!(nunki::engine::local::detach(&w.engine, &spec, &log).is_err());
 }
 
 /// A project carrying `rust` at the root and `next` in `frontend/`, each with

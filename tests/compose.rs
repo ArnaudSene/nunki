@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nunki::compose::{
-    AGENT_SERVICE, ComposeError, FIREWALL_SERVICE, NamedVolume, PROBER_SERVICE, Plan, UserIds,
-    generate, project_name,
+    AGENT_SERVICE, ComposeError, FIREWALL_SERVICE, NamedVolume, PROBER_SERVICE, PROOF_SERVICE,
+    Plan, UserIds, generate, project_name,
 };
 use nunki::harness::Role;
 use nunki::mission::Service;
@@ -95,6 +95,10 @@ fn plan(role: Role) -> Plan {
         perimeter,
         project_services: None,
         prober: None,
+        proof: Some(NamedVolume {
+            name: "nunki-demo-1-proof".to_string(),
+            at: PathBuf::from("/work/proof"),
+        }),
         start: None,
     }
 }
@@ -207,6 +211,260 @@ fn the_agent_declares_no_network_because_compose_refuses_both() {
     let doc: nunki::yaml::Value = nunki::yaml::from_str(&yaml).unwrap();
     assert!(doc["services"][AGENT_SERVICE]["networks"].is_null());
     assert!(doc["services"][AGENT_SERVICE]["ports"].is_null());
+}
+
+/// A plan as a launch makes it, with everything an agent's container may
+/// carry and the proof container must not: the harness's start directory,
+/// its state, a role's cache, an environment, an advisory database and the
+/// human's rulings on secrets.
+fn loaded_plan(role: Role) -> Plan {
+    let mut plan = plan(role);
+    plan.start = Some((
+        PathBuf::from("/Users/h/.nunki/demo/hq/start/demo-1"),
+        PathBuf::from("/nunki/start"),
+    ));
+    plan.volumes.push(NamedVolume {
+        name: "nunki-demo-1-cache.m1.coder.-home-agent--cargo-registry".to_string(),
+        at: PathBuf::from("/home/agent/.cargo/registry"),
+    });
+    plan.advisories = vec![(
+        PathBuf::from("/Users/h/advisory-db"),
+        PathBuf::from("/nunki/advisories"),
+    )];
+    plan.secrets = Some((
+        PathBuf::from("/Users/h/.nunki/demo/hq/secrets.json"),
+        PathBuf::from("/nunki/secrets.json"),
+    ));
+    plan
+}
+
+/// The generated file of `plan`, read back.
+fn document(plan: &Plan) -> nunki::yaml::Value {
+    nunki::yaml::from_str(&generate(plan, &dialect()).unwrap()).unwrap()
+}
+
+/// The mounts of `service` in `doc`, as the file spells them.
+fn mounts_in(doc: &nunki::yaml::Value, service: &str) -> Vec<String> {
+    doc["services"][service]["volumes"]
+        .as_sequence()
+        .unwrap_or_else(|| panic!("{service} mounts nothing"))
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+const COPY: &str = "nunki-demo-1-proof:/work/proof";
+
+/// The clean copy of `HEAD` is mounted by the proof container and by no
+/// agent's, whatever the role (SPEC 4.2): an agent that could write into it
+/// would have the next gate replay a proof on what it left there.
+#[test]
+fn the_proof_container_alone_mounts_the_copy_whatever_the_role() {
+    for role in Role::ALL {
+        let doc = document(&loaded_plan(role));
+        assert!(
+            mounts_in(&doc, PROOF_SERVICE).contains(&COPY.to_string()),
+            "{role:?}: {:?}",
+            mounts_in(&doc, PROOF_SERVICE)
+        );
+        let agent = mounts_in(&doc, AGENT_SERVICE);
+        assert!(
+            !agent.iter().any(|m| m.starts_with("nunki-demo-1-proof:")
+                || m.split(':').nth(1) == Some("/work/proof")),
+            "{role:?}: the agent mounts the copy: {agent:?}"
+        );
+        assert!(
+            doc["volumes"]
+                .as_mapping()
+                .unwrap()
+                .contains_key(&nunki::yaml::Value::from("nunki-demo-1-proof")),
+            "{role:?}: the copy is mounted and not declared"
+        );
+    }
+}
+
+/// The proof container holds no power the agent's does not: the stack's
+/// image, the human's uid, every capability dropped, no new privilege, an
+/// init — and the firewall's namespace, so its perimeter is the profile's.
+#[test]
+fn the_proof_container_holds_no_power_the_agent_does_not() {
+    for role in Role::ALL {
+        let doc = document(&loaded_plan(role));
+        let proof = &doc["services"][PROOF_SERVICE];
+        let agent = &doc["services"][AGENT_SERVICE];
+        assert_eq!(proof["image"], agent["image"], "{role:?}");
+        assert_eq!(proof["user"].as_str(), Some("501:20"), "{role:?}");
+        assert_eq!(
+            proof["cap_drop"]
+                .as_sequence()
+                .map(|c| c.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>()),
+            Some(vec!["ALL"]),
+            "{role:?}"
+        );
+        assert!(
+            proof["cap_add"].is_null(),
+            "{role:?}: it gains a capability"
+        );
+        assert_eq!(
+            proof["security_opt"]
+                .as_sequence()
+                .map(|c| c.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>()),
+            Some(vec!["no-new-privileges:true"]),
+            "{role:?}"
+        );
+        assert_eq!(proof["init"].as_bool(), Some(true), "{role:?}");
+        assert_eq!(
+            proof["network_mode"].as_str(),
+            Some("service:firewall"),
+            "{role:?}: it must join the firewall's namespace"
+        );
+        assert_eq!(
+            proof["depends_on"]["firewall"]["condition"].as_str(),
+            Some("service_healthy"),
+            "{role:?}: it must not start before the rules are laid"
+        );
+        assert!(proof["networks"].is_null(), "{role:?}");
+        assert!(proof["ports"].is_null(), "{role:?}");
+        assert_eq!(proof["working_dir"].as_str(), Some("/work/proof"));
+    }
+}
+
+/// No harness runs in the proof container and nothing of one reaches it:
+/// no start directory, no harness state, no role's cache, no environment —
+/// and no test credential, even in a system profile, whose agent has them.
+#[test]
+fn the_proof_container_holds_no_harness_and_no_secret() {
+    for role in Role::ALL {
+        let plan = loaded_plan(role);
+        let doc = document(&plan);
+        let proof = &doc["services"][PROOF_SERVICE];
+        let mounts = mounts_in(&doc, PROOF_SERVICE);
+        let agent = mounts_in(&doc, AGENT_SERVICE);
+        // What the agent carries, so that its absence here means something.
+        for carried in ["/nunki/start", "/home/agent/.harness", "/home/agent/.cargo"] {
+            assert!(
+                agent.iter().any(|m| m.contains(carried)),
+                "{role:?}: the agent carries no {carried}: {agent:?}"
+            );
+            assert!(
+                !mounts.iter().any(|m| m.contains(carried)),
+                "{role:?}: the proof container carries {carried}: {mounts:?}"
+            );
+        }
+        for (host, at) in &plan.credentials {
+            assert!(
+                agent
+                    .iter()
+                    .any(|m| m.starts_with(&*host.to_string_lossy())),
+                "{role:?}: {agent:?}"
+            );
+            assert!(
+                !mounts
+                    .iter()
+                    .any(|m| m.contains(&*host.to_string_lossy())
+                        || m.contains(&*at.to_string_lossy())),
+                "{role:?}: a credential reaches the proof container: {mounts:?}"
+            );
+        }
+        assert!(
+            matches!(role, Role::Coder) || !plan.credentials.is_empty(),
+            "the system profiles carry credentials, so their absence is measured"
+        );
+        assert!(
+            proof["environment"].is_null(),
+            "{role:?}: {:?}",
+            proof["environment"]
+        );
+    }
+}
+
+/// Everything the proof container binds is read-only, the mission folder
+/// as a whole — so code the proof runs cannot write `VERDICT.json` — and the
+/// tree, even for the coder, whose agent writes it. The one thing it writes
+/// is the copy, a named volume.
+#[test]
+fn everything_the_proof_container_binds_is_read_only() {
+    for role in Role::ALL {
+        let doc = document(&loaded_plan(role));
+        let mounts = mounts_in(&doc, PROOF_SERVICE);
+        for wanted in [
+            "/Users/h/code/demo-slot-1:/work/tree:ro",
+            "/Users/h/.nunki/demo/hq/missions/m1:/work/mission:ro",
+            "/Users/h/.nunki/demo/stacks/rust/prepush.sh:/work/stack/prepush.sh:ro",
+            "/Users/h/advisory-db:/nunki/advisories:ro",
+            "/Users/h/.nunki/demo/hq/secrets.json:/nunki/secrets.json:ro",
+        ] {
+            assert!(
+                mounts.contains(&wanted.to_string()),
+                "{role:?}: {wanted} in {mounts:?}"
+            );
+        }
+        for mount in &mounts {
+            assert!(
+                mount == COPY || (mount.starts_with('/') && mount.ends_with(":ro")),
+                "{role:?}: {mount} is writable"
+            );
+        }
+        for file in nunki::compose::any_agent_writable() {
+            assert!(
+                mounts_of(&mounts, file).is_empty(),
+                "{role:?}: {file} is mounted on its own: {mounts:?}"
+            );
+        }
+    }
+}
+
+/// A plan that hands the agent the copy is refused, by the volume's name or
+/// by its path: either way the agent would write what the proof reads.
+#[test]
+fn a_plan_handing_the_copy_to_the_agent_is_refused() {
+    for role in Role::ALL {
+        let mut by_name = plan(role);
+        by_name.volumes.push(NamedVolume {
+            name: "nunki-demo-1-proof".to_string(),
+            at: PathBuf::from("/elsewhere"),
+        });
+        assert!(
+            matches!(
+                generate(&by_name, &dialect()),
+                Err(ComposeError::CopyInAgent(name)) if name == "nunki-demo-1-proof"
+            ),
+            "{role:?}"
+        );
+        let mut by_path = plan(role);
+        by_path.volumes.push(NamedVolume {
+            name: "nunki-demo-1-other".to_string(),
+            at: PathBuf::from("/work/proof"),
+        });
+        assert!(
+            matches!(
+                generate(&by_path, &dialect()),
+                Err(ComposeError::CopyInAgent(name)) if name == "nunki-demo-1-other"
+            ),
+            "{role:?}"
+        );
+        let mut beside = plan(role);
+        beside.volumes.push(NamedVolume {
+            name: "nunki-demo-1-other".to_string(),
+            at: PathBuf::from("/elsewhere"),
+        });
+        assert!(generate(&beside, &dialect()).is_ok(), "{role:?}");
+    }
+}
+
+/// A plan with no copy has no proof container, and declares no copy.
+#[test]
+fn a_plan_without_a_copy_has_no_proof_container() {
+    let mut plan = plan(Role::Coder);
+    plan.proof = None;
+    let doc = document(&plan);
+    assert!(doc["services"][PROOF_SERVICE].is_null());
+    assert!(
+        !doc["volumes"]
+            .as_mapping()
+            .unwrap()
+            .contains_key(&nunki::yaml::Value::from("nunki-demo-1-proof"))
+    );
 }
 
 #[test]
@@ -528,7 +786,12 @@ fn the_projects_services_are_lifted_as_nunkis_rendering() {
 /// model built some other way carries.
 #[test]
 fn a_project_service_may_not_take_a_name_hq_reserves() {
-    for reserved in [FIREWALL_SERVICE, AGENT_SERVICE, PROBER_SERVICE] {
+    for reserved in [
+        FIREWALL_SERVICE,
+        AGENT_SERVICE,
+        PROOF_SERVICE,
+        PROBER_SERVICE,
+    ] {
         let mut plan = plan(Role::Integrator);
         plan.prober = Some(Default::default());
         let mut project = nunki::compose::services::ServicesFile::default();

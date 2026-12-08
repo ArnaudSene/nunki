@@ -1,4 +1,5 @@
-//! `nunki exec <slot> <cmd>` (SPEC 4.2): run a command in a slot's container.
+//! `nunki exec <slot> <cmd>` (SPEC 4.2): run a command in a slot's proof
+//! container, on the clean copy of `HEAD`, or with `--tree` in its agent's.
 //!
 //! This is how the HQ **replays a proof** without having the stack on the
 //! host — and, later, how gates 6 and 7 run at all (SPEC 4.4).
@@ -14,17 +15,23 @@
 //! (SPEC 4.4, gate 7). It lives in a named volume, so it survives the
 //! container, and the refresh deliberately does not use `git clean -x`:
 //! that would delete `target/` and every campaign would recompile from cold.
+//!
+//! The copy lives in a container of its own, the **proof container**
+//! ([`PROOF_SERVICE`]), the only one that mounts it. An agent's container
+//! never does, whatever the role: an agent that could write into the copy,
+//! or into its build cache, would have the next gate replay a proof on what
+//! it left there, and nothing of it would show in a diff.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::compose::AGENT_SERVICE;
+use crate::compose::{AGENT_SERVICE, PROOF_SERVICE};
 use crate::engine::{Engine, EngineError, ExecOutput};
 use crate::git;
 use crate::project::Project;
 use crate::slot::Slot;
 
-/// Where the clean copy of `HEAD` is mounted, in every profile.
+/// Where the clean copy of `HEAD` is mounted, in every proof container.
 pub const PROOF_AT: &str = "/work/proof";
 
 /// The named volume that holds it, per slot: the copy and its build cache
@@ -69,7 +76,19 @@ pub enum ExecError {
     Run(#[from] Box<crate::run::RunError>),
 }
 
-/// Run `argv` in the slot's agent container and give back what it said.
+impl On {
+    /// The service a command on this tree runs in: the copy is the proof
+    /// container's alone, and the working tree the agent's (SPEC 4.2).
+    pub fn service(self) -> &'static str {
+        match self {
+            On::Proof => PROOF_SERVICE,
+            On::Tree => AGENT_SERVICE,
+        }
+    }
+}
+
+/// Run `argv` in the slot's proof container, on the copy, or in its agent
+/// container, on the tree, as `on` says, and give back what it said.
 pub fn run(
     project: &Project,
     slot: &Slot,
@@ -82,7 +101,7 @@ pub fn run(
         return Err(ExecError::NoProfile(slot.name.clone()));
     }
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
-    lift_if_down(&engine, project, &file, &compose_project)?;
+    lift_if_down(&engine, project, &file, &compose_project, on.service())?;
 
     let at = match on {
         On::Proof => {
@@ -105,7 +124,25 @@ pub fn run(
         at,
     ];
     wrapped.extend(argv.iter().cloned());
-    Ok(engine.exec(&file, &compose_project, AGENT_SERVICE, &wrapped)?)
+    Ok(engine.exec(&file, &compose_project, on.service(), &wrapped)?)
+}
+
+/// The spawner that launches, reaches and stops a process **detached** in
+/// the slot's proof container: a mutation campaign, in a mission or outside
+/// one (SPEC 4.4, gate 7). The one place it is built, so that no caller
+/// working in the copy names a container of its own choosing — "the caller
+/// must remember" was the guard four callers broke.
+pub fn proof_spawner(
+    project: &Project,
+    slot: &str,
+    engine: Arc<dyn Engine>,
+) -> Result<crate::engine::spawn::ContainerSpawner, ExecError> {
+    Ok(crate::engine::spawn::ContainerSpawner::new(
+        engine,
+        crate::run::profile_path(project, slot),
+        &crate::compose::project_name(&project.session(), slot)?,
+        PROOF_SERVICE,
+    ))
 }
 
 /// Bring the slot's copy of `HEAD` up to date, creating it the first time.
@@ -159,7 +196,7 @@ pub fn refresh(project: &Project, slot: &Slot, engine: Arc<dyn Engine>) -> Resul
     }
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
-    lift_if_down(&engine, project, &file, &compose_project)?;
+    lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
     let head = git::slot_head(&slot.tree)?;
     refresh_at(&engine, &file, &compose_project, "HEAD", &head)
 }
@@ -182,15 +219,15 @@ pub fn refresh_to(
     }
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
-    lift_if_down(&engine, project, &file, &compose_project)?;
+    lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
     refresh_at(&engine, &file, &compose_project, rev, commit)
 }
 
-/// Lift the slot's containers when they are down, and leave them as they are
-/// otherwise.
+/// Lift the slot's containers when `service`'s is down, and leave them as
+/// they are otherwise.
 ///
 /// They may be down: taken down for a refresh of the fragments, or by a
-/// restart of the machine. The copy lives in the agent's container, so
+/// restart of the machine. The copy lives in the proof container, so
 /// without it every gate played there is unplayed, and no run can change
 /// that: the run is only launched once the gates have been played. Lifting
 /// the profile the last launch wrote is what a launch would do.
@@ -204,9 +241,10 @@ fn lift_if_down(
     project: &Project,
     file: &std::path::Path,
     compose_project: &str,
+    service: &str,
 ) -> Result<(), ExecError> {
     if engine
-        .container_of(file, compose_project, AGENT_SERVICE)?
+        .container_of(file, compose_project, service)?
         .is_none()
     {
         crate::run::relift(engine.as_ref(), project, file, compose_project).map_err(Box::new)?;
@@ -238,7 +276,7 @@ fn refresh_at(
     let out = engine.exec(
         file,
         compose_project,
-        AGENT_SERVICE,
+        PROOF_SERVICE,
         &["sh".to_string(), "-c".to_string(), script],
     )?;
     if out.ok() {

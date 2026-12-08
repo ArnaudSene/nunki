@@ -314,6 +314,15 @@ fn a_system_profile_check_lifts_under_a_slot_of_its_own() {
             volume.name
         );
     }
+    // It carries the proof container a system profile carries, on a copy of
+    // its own: never the slot's, which a mission's gates read.
+    let copy = plan
+        .proof
+        .as_ref()
+        .expect("the check carries a proof container");
+    assert_eq!(copy.name, nunki::exec::proof_volume("one-check"));
+    assert_eq!(copy.at.to_str(), Some(nunki::exec::PROOF_AT));
+    assert!(nunki::probe::SERVICES.contains(&nunki::compose::PROOF_SERVICE));
     let Some(project) = &plan.project_services else {
         panic!("the project's services are not lifted");
     };
@@ -828,4 +837,24 @@ fn git_at(at: &Path, args: &[&str]) {
         .output()
         .expect("git is on the path");
     assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// The mission profile `nunki check --slot` lifts carries the proof
+/// container a mission profile has, so the check lifts what a launch lifts
+/// — on a copy of the check's own, which its `down` takes with it, and never
+/// the slot's, which a mission's gates read.
+#[test]
+fn the_mission_profile_check_carries_a_proof_container_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, _) = with_services(dir.path());
+    let images = image::names(&project, "rust");
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let plan = nunki::probe::plan(&project, &slot, "rust", &images, &scratch).unwrap();
+    let copy = plan
+        .proof
+        .as_ref()
+        .expect("the check carries a proof container");
+    assert_eq!(copy.name, nunki::exec::proof_volume("one-check"));
+    assert_eq!(copy.at.to_str(), Some(nunki::exec::PROOF_AT));
 }

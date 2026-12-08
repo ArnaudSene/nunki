@@ -7548,7 +7548,11 @@ fn in_flight_with(
 
     let profile = nunki::run::profile_path(project, &slot.name);
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    std::fs::write(&profile, "services: {}\n").unwrap();
+    std::fs::write(
+        &profile,
+        "services:\n  firewall: {}\n  agent: {}\n  proof: {}\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(mission).unwrap();
     let file = mission.join("mutants.log");
     std::fs::write(&file, log).unwrap();
@@ -7570,7 +7574,7 @@ fn in_flight_with(
     .unwrap();
     std::sync::Arc::new(
         engine
-            .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+            .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
             .with_liveness("cafe1234", liveness)
             .with_exec(ExecOutput {
                 status: 0,
@@ -8590,6 +8594,17 @@ fn a_profile_switch_forgets_the_campaign_only_once_its_container_is_removed() {
                 if services.iter().any(|s| s == nunki::compose::AGENT_SERVICE))),
         "the agent's container was not removed"
     );
+    // The campaign lives in the proof container, and it is the removal of
+    // that one which ends it.
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Stop(_, services)
+                if services.iter().any(|s| s == nunki::compose::PROOF_SERVICE))),
+        "the proof container was not removed: {:?}",
+        engine.calls()
+    );
     assert!(
         mutants::read_running(&project.hq_root, &slot.name)
             .unwrap()
@@ -8597,6 +8612,46 @@ fn a_profile_switch_forgets_the_campaign_only_once_its_container_is_removed() {
         "still filed once its container was removed"
     );
     assert_eq!(mutants::read(&mission).unwrap(), None);
+}
+
+/// A campaign in flight lives in the proof container, and everything that
+/// reaches it there — reading it back, asking whether it is still running,
+/// stopping it whole — asks that container and never the agent's
+/// ([`nunki::exec::proof_spawner`]). Asked in the agent's, a campaign
+/// still running would be read as gone, and its record dropped while it
+/// rewrites the copy.
+#[test]
+fn a_campaign_in_flight_is_reached_and_stopped_in_the_proof_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot) = context(dir.path());
+    let mission = dir.path().join("mission");
+    let engine = in_flight_left(
+        &project,
+        &slot,
+        &mission,
+        HALF_A_CAMPAIGN,
+        u32::MAX,
+        nunki::engine::Liveness::Running,
+        "nunki-run-running",
+        "nunki-left 57",
+    );
+
+    let _ = mutants::read_back(&project, &slot, engine.clone(), &mission);
+    let _ = mutants::end(&project, &slot, engine.clone());
+
+    let asked: Vec<String> = engine
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            nunki::engine::fake::Call::Exec(_, service, _) => Some(service),
+            _ => None,
+        })
+        .collect();
+    assert!(!asked.is_empty(), "{:?}", engine.calls());
+    assert!(
+        asked.iter().all(|s| s == nunki::compose::PROOF_SERVICE),
+        "{asked:?}"
+    );
 }
 
 /// A campaign whose script has ended is not over: what the script started —
@@ -9167,7 +9222,7 @@ fn tooling_over(
     let (project, slot) = rust_and_next(dir.path());
     let fake = std::sync::Arc::new(
         FakeEngine::default()
-            .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+            .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
             .with_exec_when(
                 "/work/stack-next/mutation.sh",
                 container_says("#!/bin/sh\n# nunki-tool-version: pnpm exec stryker --version"),
@@ -12055,7 +12110,7 @@ fn a_recheck_reads_in_the_clean_copy_which_stacks_look_everywhere() {
     ] {
         let fake = std::sync::Arc::new(
             FakeEngine::default()
-                .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+                .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
                 .with_exec_when("/work/stack/mutation.sh", rust_says)
                 .with_exec_when("/work/stack-next/mutation.sh", next_says),
         );

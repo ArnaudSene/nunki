@@ -18,7 +18,8 @@ pub struct Document {
     /// that switching profiles leaves the project's services untouched.
     pub name: String,
     /// Insertion-ordered so the generated file reads the way it was built:
-    /// the firewall, the agent, nunki's prober when there is one, then the
+    /// the firewall, the agent, the proof container, nunki's prober when
+    /// there is one, then the
     /// project's own services as nunki rendered them.
     #[serde(serialize_with = "in_order")]
     pub services: Vec<(String, Entry)>,

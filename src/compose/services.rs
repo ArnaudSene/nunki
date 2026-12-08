@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::yaml::{self, Value};
 
-use super::{AGENT_SERVICE, FIREWALL_SERVICE, PROBER_SERVICE};
+use super::{AGENT_SERVICE, FIREWALL_SERVICE, PROBER_SERVICE, PROOF_SERVICE};
 
 /// What a volume name may never start with: nunki names the slot's own
 /// volumes `nunki-<slot>-…`, and a project taking one would be handed the
@@ -39,7 +39,12 @@ use super::{AGENT_SERVICE, FIREWALL_SERVICE, PROBER_SERVICE};
 pub const RESERVED_VOLUME_PREFIX: &str = "nunki-";
 
 /// The service names nunki writes itself in a generated file.
-pub const RESERVED_SERVICES: [&str; 3] = [FIREWALL_SERVICE, AGENT_SERVICE, PROBER_SERVICE];
+pub const RESERVED_SERVICES: [&str; 4] = [
+    FIREWALL_SERVICE,
+    AGENT_SERVICE,
+    PROOF_SERVICE,
+    PROBER_SERVICE,
+];
 
 /// The label nunki puts on every container it lifts from a services file,
 /// carrying the digest of the rendering it was lifted from. What tells a

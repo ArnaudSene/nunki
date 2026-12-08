@@ -711,15 +711,7 @@ pub fn run(
     std::fs::create_dir_all(&runs).map_err(|e| OffMissionError::Io(runs.clone(), e))?;
     let log = runs.join(format!("{id}.log"));
     std::fs::write(&log, "").map_err(|e| OffMissionError::Io(log.clone(), e))?;
-    let compose_project = crate::compose::project_name(&project.session(), &slot.name)
-        .map_err(|e| MutantsError::Exec(crate::exec::ExecError::Compose(e)))?;
-    let spawner = crate::engine::spawn::ContainerSpawner::new(
-        engine,
-        profile,
-        &compose_project,
-        crate::compose::AGENT_SERVICE,
-    )
-    .identified_by(&id);
+    let spawner = crate::exec::proof_spawner(project, &slot.name, engine)?.identified_by(&id);
     let spawned = spawner
         .spawn(&launched, &log)
         .map_err(|e| MutantsError::Launch(e.to_string()))?;

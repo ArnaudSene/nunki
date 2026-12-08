@@ -44,6 +44,12 @@ pub const FIREWALL_SERVICE: &str = "firewall";
 pub const AGENT_SERVICE: &str = "agent";
 /// The service `nunki check` runs its probes from, when a plan carries one.
 pub const PROBER_SERVICE: &str = "prober";
+/// The proof container's service name in every slot's profile: the one
+/// container that mounts the clean copy of `HEAD` (SPEC 4.2, `nunki exec`;
+/// 4.4, gate 7), and where every gate played on that copy runs. No harness
+/// runs in it and no agent is in it, so nothing an agent writes during its
+/// run reaches the copy.
+pub const PROOF_SERVICE: &str = "proof";
 /// The files an agent of `role` may write in the mission folder (SPEC 4.1):
 /// each is bind-mounted read-write over the folder's read-only mount, and
 /// nothing else there is. The one place this is said.
@@ -172,6 +178,12 @@ pub struct Plan {
     /// reads the tree's own configuration ([`crate::harness::Workspace::start`]),
     /// so a plan that puts it there, or above the tree, is refused.
     pub start: Option<(PathBuf, PathBuf)>,
+    /// The clean copy of `HEAD` and where it is mounted, in the proof
+    /// container and in no other ([`PROOF_SERVICE`]), or `None` for a
+    /// profile with no proof container. Every slot's profile carries one
+    /// ([`crate::run::plan`]); a plan that also hands it, or anything at its
+    /// path, to the agent is refused.
+    pub proof: Option<NamedVolume>,
     /// nunki's own prober, for `nunki check`. A service nunki writes itself,
     /// so it travels apart from the project's and the closed model never has
     /// to allow what it holds — a shared namespace, a user, a dropped
@@ -203,6 +215,12 @@ pub enum ComposeError {
          push`) — move what that mount was for out of the project's home"
     )]
     ExposesHome { mount: PathBuf, kept: PathBuf },
+    #[error(
+        "the agent would mount {0:?}, the clean copy of HEAD or a volume at its path: the \
+         copy is the proof container's alone, so that nothing an agent writes reaches a \
+         proof (SPEC 4.2)"
+    )]
+    CopyInAgent(String),
     #[error(
         "the harness would start in {start:?}, which is the tree {tree:?}, inside it or above it: \
          a harness reads its configuration from where it starts and from the directories above, \
@@ -310,11 +328,15 @@ fn build(plan: &Plan, dialect: &Dialect) -> Result<Document, ComposeError> {
         .map(PathBuf::from);
     let sources: Vec<PathBuf> = binds(plan)
         .into_iter()
+        .chain(proof_binds(plan))
         .map(|(host, _, _)| host)
         .chain(prober_binds)
         .collect();
     for mount in &sources {
         refuse_exposing(mount, &plan.kept_out)?;
+    }
+    if let Some(copy) = &plan.proof {
+        refuse_copy_in_agent(copy, &plan.volumes)?;
     }
 
     let lifted = plan
@@ -332,6 +354,12 @@ fn build(plan: &Plan, dialect: &Dialect) -> Result<Document, ComposeError> {
             Entry::Own(Box::new(agent(plan, dialect)?)),
         ),
     ];
+    if let Some(copy) = &plan.proof {
+        services.push((
+            PROOF_SERVICE.to_string(),
+            Entry::Own(Box::new(proof(plan, copy, dialect)?)),
+        ));
+    }
     if let Some(prober) = &plan.prober {
         services.push((
             PROBER_SERVICE.to_string(),
@@ -340,7 +368,7 @@ fn build(plan: &Plan, dialect: &Dialect) -> Result<Document, ComposeError> {
     }
 
     let mut volumes = Mapping::new();
-    for volume in &plan.volumes {
+    for volume in plan.volumes.iter().chain(&plan.proof) {
         volumes.insert(Value::from(volume.name.clone()), Value::Null);
     }
 
@@ -617,6 +645,87 @@ fn agent(plan: &Plan, dialect: &Dialect) -> Result<Service, ComposeError> {
             plan.user.uid, plan.user.gid
         )],
         environment: plan.environment.clone(),
+        init: Some(true),
+        restart: Some("no".to_string()),
+        command: plan.command.clone(),
+        ..Service::default()
+    })
+}
+
+/// Every bind mount the proof container is given, as (host path, path in
+/// the container, mode); none without a proof container. All read-only:
+/// what the proof writes is the copy, a named volume, and nothing else.
+///
+/// What a gate played on the copy reads beside it: the slot's tree, which
+/// the refresh fetches the commit from; the mission folder, which gate 8's
+/// script is handed (SPEC 4.4, gate 8) — read-only as a whole, so code the
+/// proof runs cannot write `VERDICT.json`; the stack's scripts; the advisory
+/// databases; the human's rulings on secrets. Never a test credential, even
+/// on the system profile, never the harness's start directory, and none of
+/// the files a role writes in the mission folder.
+fn proof_binds(plan: &Plan) -> Vec<(PathBuf, PathBuf, &'static str)> {
+    if plan.proof.is_none() {
+        return Vec::new();
+    }
+    let mut binds = vec![
+        (plan.tree.clone(), plan.tree_at.clone(), "ro"),
+        (plan.mission_dir.clone(), plan.mission_dir_at.clone(), "ro"),
+    ];
+    for (host, at) in plan.stack_scripts.iter().chain(&plan.advisories) {
+        binds.push((host.clone(), at.clone(), "ro"));
+    }
+    if let Some((host, at)) = &plan.secrets {
+        binds.push((host.clone(), at.clone(), "ro"));
+    }
+    binds
+}
+
+/// Refuse a plan that gives the agent the copy: its volume by name, or any
+/// volume at the path the copy is mounted at. Either way the agent would
+/// write what the proof reads.
+fn refuse_copy_in_agent(copy: &NamedVolume, volumes: &[NamedVolume]) -> Result<(), ComposeError> {
+    match volumes
+        .iter()
+        .find(|v| v.name == copy.name || v.at == copy.at)
+    {
+        Some(v) => Err(ComposeError::CopyInAgent(v.name.clone())),
+        None => Ok(()),
+    }
+}
+
+/// The proof container: no more power than the agent's — the stack's
+/// image, the human's uid, every capability dropped, no new privilege, an
+/// init — and in the firewall's namespace like the agent, so its perimeter
+/// is the profile's. No harness runs in it and nothing of one reaches it:
+/// no start directory, no harness volume, no role's cache, no environment
+/// (SPEC 4.2; 4.1 bis).
+fn proof(plan: &Plan, copy: &NamedVolume, dialect: &Dialect) -> Result<Service, ComposeError> {
+    // The copy first, the binds after: a database the host fills after the
+    // lift is appended by [`crate::run::remount_advisories`], and lands
+    // where a launch would have written it.
+    let mut volumes = vec![format!("{}:{}", copy.name, display(&copy.at))];
+    volumes.extend(
+        proof_binds(plan)
+            .iter()
+            .map(|(host, at, mode)| mount(host, at, mode)),
+    );
+    Ok(Service {
+        image: plan.image.clone(),
+        user: Some(format!("{}:{}", plan.user.uid, plan.user.gid)),
+        working_dir: Some(display(&copy.at)),
+        network_mode: Some(
+            dialect.netns_ref(&project_name(&plan.session, &plan.slot)?, FIREWALL_SERVICE),
+        ),
+        cap_drop: vec!["ALL".to_string()],
+        security_opt: vec!["no-new-privileges:true".to_string()],
+        depends_on: Some(depends_on_healthy(FIREWALL_SERVICE)),
+        volumes,
+        // Where a campaign spawned here publishes its process id, as a run
+        // does in the agent's ([`crate::engine::spawn`]).
+        tmpfs: vec![format!(
+            "{RUN_DIR}:uid={},gid={},mode=0700",
+            plan.user.uid, plan.user.gid
+        )],
         init: Some(true),
         restart: Some("no".to_string()),
         command: plan.command.clone(),

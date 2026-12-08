@@ -139,6 +139,7 @@ fn live_the_firewall_holds() {
             .unwrap(),
         )),
         prober: None,
+        proof: None,
         start: None,
     };
 
@@ -330,6 +331,7 @@ fn live_a_declared_service_is_reachable_and_nothing_else_is() {
             .unwrap(),
         )),
         prober: None,
+        proof: None,
         start: None,
     };
 
@@ -564,6 +566,7 @@ fn role_plan(role: Role, slot: &str, tree: &Path, mission: &Path) -> Plan {
         perimeter,
         project_services: None,
         prober: None,
+        proof: None,
         start: None,
     }
 }

@@ -333,7 +333,7 @@ fn a_service_name_is_one_dns_label() {
 
 #[test]
 fn a_service_may_not_take_a_name_nunki_owns() {
-    for name in ["firewall", "agent", "prober"] {
+    for name in ["firewall", "agent", "proof", "prober"] {
         let text = format!("services:\n  {name}:\n    image: postgres:16\n");
         assert_eq!(
             parse(&text),
@@ -1730,6 +1730,7 @@ mod live {
                 perimeter,
                 project_services: Some(lifted),
                 prober: None,
+                proof: None,
                 start: None,
             };
             let docker = nunki::engine::docker::Docker::real();

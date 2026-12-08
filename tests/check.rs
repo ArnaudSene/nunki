@@ -1513,7 +1513,7 @@ fn the_campaign_cache_is_measured_in_the_slots_container_and_never_lifts_it() {
 
     let up = Arc::new(
         FakeEngine::default()
-            .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+            .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
             .with_exec(nunki::engine::ExecOutput {
                 status: 0,
                 stdout: "6800000 400000000\n".into(),
@@ -1526,7 +1526,7 @@ fn the_campaign_cache_is_measured_in_the_slots_container_and_never_lifts_it() {
         .calls()
         .into_iter()
         .filter_map(|c| match c {
-            Call::Exec(_, service, argv) if service == nunki::compose::AGENT_SERVICE => Some(argv),
+            Call::Exec(_, service, argv) if service == nunki::compose::PROOF_SERVICE => Some(argv),
             _ => None,
         })
         .collect();
@@ -1539,6 +1539,14 @@ fn the_campaign_cache_is_measured_in_the_slots_container_and_never_lifts_it() {
         ]]
     );
     assert!(!up.calls().iter().any(|c| matches!(c, Call::Up(_))));
+    // Never in the agent's container, which no longer mounts the copy.
+    assert!(
+        !up.calls().iter().any(
+            |c| matches!(c, Call::Exec(_, service, _) if service == nunki::compose::AGENT_SERVICE)
+        ),
+        "{:?}",
+        up.calls()
+    );
 }
 
 /// Amber is shown, counted, and never red: `nunki check` still exits as

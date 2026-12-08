@@ -174,11 +174,25 @@ fn a_slot_whose_containers_are_down_is_lifted_before_its_copy_is_refreshed() {
     );
     assert_eq!(ups(&through_run), 1, "{:?}", through_run.calls());
 
-    // Up: not lifted again.
+    // Up: not lifted again. The proof container is the one asked about:
+    // the copy lives there.
     let up_already =
-        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+        Arc::new(FakeEngine::default().with_container(nunki::compose::PROOF_SERVICE, "cafe1234"));
     let _ = exec::refresh(&project, &slot, up_already.clone());
     assert_eq!(ups(&up_already), 0, "{:?}", up_already.calls());
+
+    // The agent's container up and the proof container down is a slot whose
+    // copy has nowhere to be refreshed: lifted.
+    let agent_only =
+        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+    let _ = exec::refresh(&project, &slot, agent_only.clone());
+    assert_eq!(ups(&agent_only), 1, "{:?}", agent_only.calls());
+
+    // And `--tree` asks after the agent's container, where it runs.
+    let tree_up =
+        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+    let _ = exec::run(&project, &slot, tree_up.clone(), &["true".into()], On::Tree);
+    assert_eq!(ups(&tree_up), 0, "{:?}", tree_up.calls());
 }
 
 /// A profile nunki wrote for slot `one`, holding `services` beside its own
@@ -524,4 +538,164 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     assert_eq!(failed.status, 3);
 
     down.now().unwrap();
+}
+
+/// A slot whose tree holds one commit, and whose profile is written: what
+/// every door into the copy needs to get as far as the engine.
+fn committed_slot(root: &Path) -> (Project, Slot, String) {
+    let project = project(root);
+    let tree = root.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let profile = nunki::run::profile_path(&project, "one");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "services: {}\n").unwrap();
+    (
+        project,
+        Slot {
+            name: "one".into(),
+            tree,
+        },
+        head,
+    )
+}
+
+/// The services each `exec` the fake engine was asked for named, and
+/// whether its command works in the copy.
+fn execs(fake: &nunki::engine::fake::FakeEngine) -> Vec<(String, bool)> {
+    fake.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            nunki::engine::fake::Call::Exec(_, service, argv) => {
+                Some((service, argv.iter().any(|a| a.contains(PROOF_AT))))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every door that works in the clean copy of `HEAD` reaches the proof
+/// container, the only one that mounts it — `exec::run(On::Proof)`, the
+/// refreshes, and the lift before them — and `nunki exec --tree` still
+/// reaches the agent's, where the working tree is. A door into the copy that
+/// named the agent's service would refresh and run in an empty directory of
+/// the agent's image, which is not the copy.
+#[test]
+fn every_door_into_the_copy_reaches_the_proof_container_and_the_tree_the_agents() {
+    use nunki::compose::{AGENT_SERVICE, PROOF_SERVICE};
+    use nunki::engine::fake::{Call, FakeEngine};
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, head) = committed_slot(dir.path());
+    let up = || {
+        Arc::new(
+            FakeEngine::default()
+                .with_container(PROOF_SERVICE, "proof1234")
+                .with_container(AGENT_SERVICE, "agent1234"),
+        )
+    };
+
+    let doors: Vec<(&str, Arc<FakeEngine>)> = vec![
+        ("run on the copy", {
+            let fake = up();
+            exec::run(&project, &slot, fake.clone(), &["true".into()], On::Proof).unwrap();
+            fake
+        }),
+        ("refresh", {
+            let fake = up();
+            exec::refresh(&project, &slot, fake.clone()).unwrap();
+            fake
+        }),
+        ("refresh to a commit", {
+            let fake = up();
+            exec::refresh_to(&project, &slot, fake.clone(), "HEAD", &head).unwrap();
+            fake
+        }),
+    ];
+    for (door, fake) in doors {
+        let asked = execs(&fake);
+        assert!(!asked.is_empty(), "{door}: nothing ran");
+        assert!(
+            asked
+                .iter()
+                .all(|(service, in_copy)| *in_copy && service == PROOF_SERVICE),
+            "{door}: {asked:?}"
+        );
+        // The lift before it asks after the proof container, not the agent's.
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|c| matches!(c, Call::ContainerOf(_, s) if s == PROOF_SERVICE)),
+            "{door}: {:?}",
+            fake.calls()
+        );
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::ContainerOf(_, s) if s == AGENT_SERVICE)),
+            "{door}: {:?}",
+            fake.calls()
+        );
+    }
+
+    // `--tree`: the agent's container, on the tree, and nothing refreshed.
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Tree).unwrap();
+    let asked = execs(&fake);
+    assert_eq!(asked, vec![(AGENT_SERVICE.to_string(), false)]);
+    let Some(Call::Exec(_, _, argv)) = fake
+        .calls()
+        .into_iter()
+        .find(|c| matches!(c, Call::Exec(..)))
+    else {
+        unreachable!("asked above");
+    };
+    assert!(argv.contains(&nunki::run::TREE_AT.to_string()), "{argv:?}");
+}
+
+/// Which service a command on each tree runs in, said once.
+#[test]
+fn the_copy_is_the_proof_containers_and_the_tree_the_agents() {
+    assert_eq!(On::Proof.service(), nunki::compose::PROOF_SERVICE);
+    assert_eq!(On::Tree.service(), nunki::compose::AGENT_SERVICE);
+}
+
+/// The one spawner a campaign is launched, reached and stopped through
+/// names the proof container.
+#[test]
+fn a_campaign_is_spawned_in_the_proof_container() {
+    use nunki::harness::spawn::Spawner;
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, _) = committed_slot(dir.path());
+    let fake = Arc::new(
+        nunki::engine::fake::FakeEngine::default()
+            .with_liveness("proof1234", nunki::engine::Liveness::Running),
+    );
+    let spawner = exec::proof_spawner(&project, &slot.name, fake.clone()).unwrap();
+    // Asked whether a campaign is still there, it asks the proof container.
+    let _ = spawner.alive(&nunki::harness::spawn::Spawned {
+        pid: Some(57),
+        container: "proof1234".into(),
+    });
+    let asked = execs(&fake);
+    assert!(!asked.is_empty(), "{:?}", fake.calls());
+    assert!(
+        asked
+            .iter()
+            .all(|(service, _)| service == nunki::compose::PROOF_SERVICE),
+        "{asked:?}"
+    );
 }

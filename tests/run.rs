@@ -332,10 +332,11 @@ fn a_mission_that_cannot_authenticate_does_not_start() {
 
 /// A run's profile carries the clean copy of `HEAD` that `nunki exec` replays
 /// proofs on, and its build cache with it — warmed once per slot and kept
-/// (SPEC 4.2, and gate 7 of 4.4). Without it there is nowhere to put the
-/// copy, and every proof would run in the tree the agent has been living in.
+/// (SPEC 4.2, and gate 7 of 4.4) — **in its proof container, and in no
+/// agent's**, whatever the role. An agent that mounted it could write into
+/// the copy, and the next gate would replay a proof on what it left there.
 #[test]
-fn a_run_profile_carries_the_clean_copy_of_head() {
+fn a_run_profile_carries_the_clean_copy_of_head_in_its_proof_container_alone() {
     let dir = tempfile::tempdir().unwrap();
     let project = project(dir.path());
     let slot = nunki::slot::Slot {
@@ -348,59 +349,53 @@ fn a_run_profile_carries_the_clean_copy_of_head() {
         prober: "img/probe".into(),
     };
     let paths = nunki::mission::dir::Paths::of(&project.hq_root, "m1");
-    let plan = run::plan(
-        &project,
-        &slot,
-        "rust",
-        &images,
-        &paths,
-        &nunki::mission::Header {
-            branch: "feat/alpha".to_string(),
-            base: "dev".to_string(),
-            lots: vec![nunki::mission::Lot {
-                id: "L1".to_string(),
-                title: "one".to_string(),
-            }],
-            integration: nunki::mission::Integration::None {
-                reason: "none".to_string(),
-            },
-            security: nunki::mission::Security::Gates,
-            rigor: Default::default(),
-            mutation_threshold: None,
-            hardening: Vec::new(),
-            arbiter: None,
-            run: None,
-            account: None,
-            model: None,
-            bounds: Default::default(),
-        },
-        nunki::harness::Role::Coder,
-        FRAMING,
-    )
-    .unwrap();
-    let engine = nunki::engine::fake::FakeEngine::default();
-    let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
-    let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
-
-    let mounts: Vec<String> = doc["services"][nunki::compose::AGENT_SERVICE]["volumes"]
-        .as_sequence()
-        .expect("the agent has mounts")
-        .iter()
-        .map(|v| v.as_str().unwrap_or_default().to_string())
-        .collect();
-    let expected = format!(
+    let copy = format!(
         "{}:{}",
         nunki::exec::proof_volume("one"),
         nunki::exec::PROOF_AT
     );
-    assert!(mounts.contains(&expected), "{mounts:?}");
-    let declared = doc["volumes"]
-        .as_mapping()
-        .expect("the document declares its named volumes");
-    assert!(
-        declared.contains_key(&nunki::yaml::Value::from(nunki::exec::proof_volume("one"))),
-        "a named volume is declared as well as mounted: {written}"
-    );
+    for role in Role::ALL {
+        let plan = run::plan(
+            &project,
+            &slot,
+            "rust",
+            &images,
+            &paths,
+            &header_with(with_services()),
+            role,
+            FRAMING,
+        )
+        .unwrap();
+        let engine = nunki::engine::fake::FakeEngine::default();
+        let written =
+            nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
+        let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
+        let mounts = |service: &str| -> Vec<String> {
+            doc["services"][service]["volumes"]
+                .as_sequence()
+                .unwrap_or_else(|| panic!("{role:?}: {service} has no mounts: {written}"))
+                .iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let proof = mounts(nunki::compose::PROOF_SERVICE);
+        assert!(proof.contains(&copy), "{role:?}: {proof:?}");
+        let agent = mounts(nunki::compose::AGENT_SERVICE);
+        assert!(
+            !agent
+                .iter()
+                .any(|m| m.contains(&nunki::exec::proof_volume("one"))
+                    || m.split(':').nth(1) == Some(nunki::exec::PROOF_AT)),
+            "{role:?}: the agent mounts the copy: {agent:?}"
+        );
+        let declared = doc["volumes"]
+            .as_mapping()
+            .expect("the document declares its named volumes");
+        assert!(
+            declared.contains_key(&nunki::yaml::Value::from(nunki::exec::proof_volume("one"))),
+            "a named volume is declared as well as mounted: {written}"
+        );
+    }
 }
 
 /// The allowlist a run reads is the perimeter its firewall enforces, role by
@@ -2347,10 +2342,7 @@ fn a_stack_that_declares_no_cache_carries_none() {
     let names: Vec<String> = plan.volumes.iter().map(|v| v.name.clone()).collect();
     assert_eq!(
         names,
-        vec![
-            nunki::exec::proof_volume("one"),
-            run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder),
-        ],
+        vec![run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder),],
         "the core carried a volume nothing declared"
     );
 }
@@ -2747,6 +2739,21 @@ fn a_database_filled_after_the_lift_is_mounted_into_the_profile_that_is_up() {
         "{:?}",
         mounts_of(&after)
     );
+    // And the proof container gains it too: gate 8 runs there.
+    let proof_mounts = |doc: &nunki::yaml::Value| -> Vec<String> {
+        doc["services"][nunki::compose::PROOF_SERVICE]["volumes"]
+            .as_sequence()
+            .expect("the proof container has mounts")
+            .iter()
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert!(
+        proof_mounts(&after).contains(&format!("{}:{}:ro", db.display(), run::ADVISORIES_AT)),
+        "{:?}",
+        proof_mounts(&after)
+    );
+    assert_eq!(proof_mounts(&after), proof_mounts(&today));
     // Everything but the mounts, as a launch would write it today.
     let without_mounts = |mut doc: nunki::yaml::Value| {
         doc.get_mut("services")
@@ -3919,10 +3926,8 @@ fn with_caches(dir: &Path) -> Project {
 /// mission: in the generated profiles of two missions and three roles, no
 /// two (mission, role) share a named volume. Such a write shows in no diff,
 /// and a settings file or a hook left in a shared harness state would
-/// configure the next role's harness.
-///
-/// The one exception is named, not hidden: the clean copy of `HEAD`
-/// (`/work/proof`) is still the slot's, and is a separate mission's to close.
+/// configure the next role's harness. Without exception: the clean copy of
+/// `HEAD` (`/work/proof`) is in no agent's container at all.
 #[test]
 fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     let dir = tempfile::tempdir().unwrap();
@@ -3954,9 +3959,6 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     for (i, (one, theirs)) in seen.iter().enumerate() {
         for (other, others) in &seen[i + 1..] {
             for (name, at) in theirs {
-                if *name == proof {
-                    continue;
-                }
                 assert!(
                     !others.iter().any(|(n, _)| n == name),
                     "{one:?} and {other:?} share {name} at {at}"
@@ -3964,13 +3966,14 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
             }
         }
     }
-    // And the exception is the one it says it is.
-    for (_, mounted) in &seen {
+    // The copy, which used to be the exception, is in no agent's container:
+    // it is the proof container's alone.
+    for (owner, mounted) in &seen {
         assert!(
-            mounted
+            !mounted
                 .iter()
-                .any(|(n, a)| *n == proof && a == nunki::exec::PROOF_AT),
-            "{mounted:?}"
+                .any(|(n, a)| *n == proof || a == nunki::exec::PROOF_AT),
+            "{owner:?}: {mounted:?}"
         );
     }
 }

@@ -109,6 +109,25 @@ merged since the last one. `AGENTS.md`, under "Releases", says how.
   `nunki init --refresh` brings a project's script up to date, and its
   next campaign then runs full.
 
+### Security
+
+- **The clean copy of `HEAD` lives in a container no agent is in.** Every
+  slot's profile gains a `proof` service, beside `firewall` and `agent`:
+  the stack's image, your uid, no capability, in the firewall's network
+  namespace, with no harness, no token and no test credential in it. It is
+  the only container that mounts the copy (`nunki-<slot>-proof` at
+  `/work/proof`); no agent's container does any more, whatever the role.
+  `nunki exec`, the battery, gate 8, `nunki mission gates`, the mutation
+  campaigns and `nunki check --slot`'s cache measure all run there; `nunki
+  exec --tree` still runs in the agent's container. Before, an agent could
+  write into the copy, or into its build cache, and the next gate replayed
+  its proof on what the agent left there.
+  - A project's services file may no longer name a service `proof`.
+  - A slot's profile is rewritten at the next launch. Until then, a gate
+    on a slot whose profile predates this release is still not played in
+    the agent's container: the engine is asked for the proof container,
+    which that profile does not hold.
+
 ## [0.2.0] - 2026-11-04
 
 Gate 7 changes regime. A `standard` or `critical` mission owes one
