@@ -93,9 +93,21 @@ fn world() -> World {
     std::fs::create_dir_all(&run).unwrap();
 
     let project = project(dir.path());
+    // The copy's build cache, as the Rust stack declares it: what a refresh
+    // spares, by name.
+    std::fs::create_dir_all(project.fragment("rust")).unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::WRITABLE_FILE),
+        "target\n",
+    )
+    .unwrap();
     let profile = nunki::run::profile_path(&project, "one");
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    std::fs::write(&profile, "services: {}\n").unwrap();
+    std::fs::write(
+        &profile,
+        "services:\n  firewall: {}\n  agent: {}\n  proof:\n    volumes: []\n",
+    )
+    .unwrap();
 
     let engine = std::sync::Arc::new(LocalEngine::new(&[
         (nunki::exec::PROOF_AT, proof.as_path()),
@@ -1823,6 +1835,18 @@ fn a_campaign_outside_missions_runs_on_the_recorded_base_and_lands_in_the_debt()
         (started.commit.as_str(), started.since),
         (dev.as_str(), None)
     );
+    // In a proof container whose copy is its own, and no mission's: the
+    // profile it ran with names the copy of campaigns outside missions.
+    let profile =
+        std::fs::read_to_string(nunki::run::profile_path(&project, &v.w.slot.name)).unwrap();
+    assert!(
+        profile.contains(&nunki::run::proof_volume(
+            &v.w.slot.name,
+            nunki::run::OFF_MISSION,
+            nunki::run::OFF_MISSION_FRAMING
+        )),
+        "{profile}"
+    );
     // The record in flight says what the campaign is and why it is whole:
     // no mission's chain, but a campaign outside missions — not a bare full
     // scope with no reason, which reads like a mission's first campaign.
@@ -2472,7 +2496,7 @@ fn an_object_fsck_refuses_does_not_enter_the_copy() {
 /// plant without changing its own environment.
 #[test]
 fn the_refresh_runs_git_with_nothing_it_did_not_set() {
-    let script = exec::refresh_script("c0ffee", "7ree");
+    let script = exec::refresh_script("c0ffee", "7ree", &["target".to_string()]);
     for wanted in [
         "/usr/bin/env -i PATH=/usr/bin:/bin",
         "GIT_CONFIG_NOSYSTEM=1",
@@ -2482,6 +2506,9 @@ fn the_refresh_runs_git_with_nothing_it_did_not_set() {
         "init --quiet --template=",
         "-c transfer.fsckObjects=true fetch",
         "rm -rf \"$copy/.git\"",
+        "c clean -qffdx -e '/target/'",
+        "c update-index -q --really-refresh",
+        "c ls-files --others --exclude='/target/'",
         "test \"$(c rev-parse HEAD)\" = 'c0ffee'",
         "test \"$(c rev-parse 'HEAD^{tree}')\" = '7ree'",
         "c diff --quiet HEAD --",
@@ -2491,4 +2518,109 @@ fn the_refresh_runs_git_with_nothing_it_did_not_set() {
     // And the copy's git directory is never found by discovery: every git
     // on it names it.
     assert!(!script.contains("cd "), "{script}");
+}
+
+/// What a proof plants in the copy's work tree, ignored by a `.gitignore`
+/// it planted itself, is gone after the next refresh: the copy is the
+/// commit's files and the stack's declared caches, nothing else (the HQ's
+/// ruling on the security report of 3e21f9d). A `.cargo/config.toml`
+/// setting `runner = "/bin/true"` turns a failing `cargo test` green, and a
+/// clean that obeyed the project's ignore rules kept it.
+#[test]
+fn a_file_a_proof_made_ignored_does_not_survive_a_refresh() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join(".cargo")).unwrap();
+    std::fs::write(w.proof.join(".cargo/.gitignore"), "*\n").unwrap();
+    std::fs::write(
+        w.proof.join(".cargo/config.toml"),
+        "[target.'cfg(all())']\nrunner = \"/bin/true\"\n",
+    )
+    .unwrap();
+    // Under a directory the commit tracks, with its own rules.
+    std::fs::write(w.proof.join("src/.gitignore"), "*\n!lib.rs\n").unwrap();
+    std::fs::write(w.proof.join("src/extra.rs"), "pub fn planted() {}\n").unwrap();
+    // A git that obeys the copy's ignore rules sees none of them.
+    assert_eq!(
+        git(
+            &w.proof,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    for planted in [
+        ".cargo/.gitignore",
+        ".cargo/config.toml",
+        "src/.gitignore",
+        "src/extra.rs",
+    ] {
+        assert!(!w.proof.join(planted).exists(), "{planted} survived");
+    }
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A `.gitattributes` a proof planted where the commit has none is never
+/// read by the checkout: the copy is cleaned before git reads it. Planted
+/// as `* text eol=crlf`, it made the checkout write the commit's files in
+/// CRLF, and the clean after the checkout removed the evidence.
+#[test]
+fn an_attributes_file_a_proof_planted_changes_no_byte_of_the_copy() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::write(w.proof.join(".gitattributes"), "* text eol=crlf\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    let lib = std::fs::read(w.proof.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains(&b'\r'), "the checkout wrote CRLF");
+    assert!(!w.proof.join(".gitattributes").exists());
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// What the stack declares as the copy's cache — `target/` for Rust — is
+/// kept across refreshes, whatever is in it: the owner's ruling keeps the
+/// mission's build cache for the whole mission, and only it.
+#[test]
+fn the_declared_build_cache_is_kept_and_nothing_beside_it() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join("target/debug")).unwrap();
+    std::fs::write(w.proof.join("target/debug/warm"), "built\n").unwrap();
+    // Beside it, a directory the project does not declare, named like one.
+    std::fs::create_dir_all(w.proof.join("targets")).unwrap();
+    std::fs::write(w.proof.join("targets/cold"), "planted\n").unwrap();
+    std::fs::write(w.proof.join("src/target"), "planted\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(w.proof.join("target/debug/warm")).unwrap(),
+        "built\n"
+    );
+    assert!(!w.proof.join("targets").exists());
+    assert!(!w.proof.join("src/target").exists());
+}
+
+/// And the cache paths are the stack's, not the project's ignore rules: a
+/// stack that declares none spares nothing, `target/` included.
+#[test]
+fn a_stack_that_declares_no_cache_keeps_nothing_in_the_copy() {
+    let w = world();
+    std::fs::remove_file(
+        w.project
+            .fragment("rust")
+            .join(nunki::project::WRITABLE_FILE),
+    )
+    .unwrap();
+    assert!(exec::copy_caches(&w.project).is_empty());
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join("target")).unwrap();
+    std::fs::write(w.proof.join("target/warm"), "built\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert!(!w.proof.join("target").exists());
 }

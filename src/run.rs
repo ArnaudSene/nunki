@@ -1476,6 +1476,89 @@ pub fn remount_advisories(
     Ok(added)
 }
 
+/// The mission id and the framing value the proof volumes of a campaign
+/// outside missions are named after ([`proof_plan`]): its copy is
+/// `nunki-<slot>-proof.off-mission.base`. No mission's framing is `base` —
+/// a framing is twelve hexadecimal digits ([`new_framing`]) — so no
+/// mission's profile ever mounts them, and `slot reset` finds them by the
+/// proof's prefix like any mission's.
+pub const OFF_MISSION: &str = "off-mission";
+pub const OFF_MISSION_FRAMING: &str = "base";
+
+/// Point the slot's proof container at the copy and caches of campaigns
+/// outside missions, and lift it so (SPEC 4.4, the campaigns outside
+/// missions).
+///
+/// A campaign outside missions runs on the base's code, which the human
+/// merged, and on nothing a mission's code left: not the last mission's
+/// copy, its `target/` or its registry, from a branch the human may have
+/// rejected. Its caller refuses a slot a mission occupies, so the profile
+/// here is the one the slot's last launch wrote, and no mission is using
+/// it. Only the proof container changes: its named volumes become those
+/// [`proof_plan`] names for [`OFF_MISSION`], its binds stay — the mirror,
+/// the scripts, the databases — and the profile is lifted the way a launch
+/// lifts it ([`relift`]), which recreates the proof container on them. The
+/// next launch writes the slot's profile again, for its mission, after
+/// ending any campaign in flight (`end_campaign_before_switching`).
+pub fn proof_off_mission(
+    engine: &dyn Engine,
+    project: &Project,
+    slot: &Slot,
+    stack: &str,
+) -> Result<(), RunError> {
+    let file = profile_path(project, &slot.name);
+    let text = std::fs::read_to_string(&file).map_err(|e| RunError::Io(file.clone(), e))?;
+    let mut document: crate::yaml::Value = crate::yaml::from_str(&text)
+        .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
+    let own = proof_plan(project, slot, OFF_MISSION, OFF_MISSION_FRAMING, stack);
+    let Some(volumes) = document
+        .get_mut("services")
+        .and_then(|s| s.get_mut(PROOF_SERVICE))
+        .and_then(|p| p.get_mut("volumes"))
+        .and_then(|v| v.as_sequence_mut())
+    else {
+        return Err(RunError::ProfileUnreadable(
+            file.clone(),
+            "it has no proof container".to_string(),
+        ));
+    };
+    // Its binds stay, and none of the mission's named volumes does.
+    volumes.retain(|v| v.as_str().is_some_and(|m| m.starts_with('/')));
+    for (i, volume) in own.volumes().enumerate() {
+        volumes.insert(
+            i,
+            crate::yaml::Value::String(format!("{}:{}", volume.name, volume.at.display())),
+        );
+    }
+    if document.get("volumes").is_none()
+        && let Some(top) = document.as_mapping_mut()
+    {
+        top.insert(
+            crate::yaml::Value::from("volumes"),
+            crate::yaml::Value::Mapping(crate::yaml::Mapping::new()),
+        );
+    }
+    let Some(declared) = document.get_mut("volumes").and_then(|v| v.as_mapping_mut()) else {
+        return Err(RunError::ProfileUnreadable(
+            file.clone(),
+            "its volumes are not a mapping".to_string(),
+        ));
+    };
+    for volume in own.volumes() {
+        declared.insert(
+            crate::yaml::Value::from(volume.name.clone()),
+            crate::yaml::Value::Null,
+        );
+    }
+    let written = crate::yaml::to_string(&document)
+        .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
+    std::fs::write(&file, written).map_err(|e| RunError::Io(file.clone(), e))?;
+    restrict(&file)?;
+    let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
+    relift(engine, project, &file, &compose_project)?;
+    Ok(())
+}
+
 /// Take down `stale`, out of what the engine `listed` for the project, and
 /// start the profile, which lifts the project's services named in `lifts`.
 /// An `up` that fails is said as [`RunError::NotStartedAgain`] when

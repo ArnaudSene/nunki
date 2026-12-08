@@ -147,7 +147,9 @@ fn slot_at(dir: &Path) -> Slot {
     );
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "L1"]);
-    let origin = tree.with_file_name(format!("{SLOT}-project.git"));
+    // The human's repository, where `project()` says it is: what the host
+    // records the base from, at a launch and for a campaign outside missions.
+    let origin = dir.join("repo");
     git(
         tree.parent().unwrap(),
         &[
@@ -195,13 +197,21 @@ fn project(dir: &Path) -> Project {
     )
 }
 
-/// The stand-in stack, in the project's home: a cache it declares, a
-/// battery, and a campaign that prints what nunki reads without the tool.
+/// The stand-in stack, in the project's home: a cache it declares outside
+/// the tree, the build cache it declares in it (`target`, as the Rust stack
+/// does), a battery, and a campaign that prints what nunki reads without the
+/// tool — and a third survivor, `seen`, when the copy holds a file the last
+/// mission's code left there.
 fn stack(project: &Project) {
     let fragment = project.fragment("rust");
     write(
         &fragment.join(nunki::project::CACHES_FILE),
         &format!("{CACHE}\n"),
+        false,
+    );
+    write(
+        &fragment.join(nunki::project::WRITABLE_FILE),
+        "target\n",
         false,
     );
     write(
@@ -218,6 +228,10 @@ fn stack(project: &Project) {
          \"description\":\"replace one with 0\"}'\n\
          echo '{\"id\":\"src/lib.rs:1b\",\"file\":\"src/lib.rs\",\"line\":1,\
          \"description\":\"replace one with 255\"}'\n\
+         if [ -e target/left-by-mission ]; then\n\
+         \x20 echo '{\"id\":\"seen\",\"file\":\"src/lib.rs\",\"line\":1,\
+         \"description\":\"the last mission left a file in this copy\"}'\n\
+         fi\n\
          echo '{\"campaign\":\"done\"}'\n",
         true,
     );
@@ -361,15 +375,17 @@ fn live_an_agent_writes_nothing_the_proof_reads() {
         )
         .unwrap()
     };
+    // In the agent's container, through `nunki exec --tree`: a proof stops
+    // and removes that container, and `--tree` lifts it again.
     let agent = |script: &str| {
-        engine
-            .exec(
-                &file,
-                &compose_project,
-                nunki::compose::AGENT_SERVICE,
-                &["sh".to_string(), "-c".to_string(), script.to_string()],
-            )
-            .unwrap()
+        exec::run(
+            &project,
+            &slot,
+            engine.clone(),
+            &["sh".to_string(), "-c".to_string(), script.to_string()],
+            On::Tree,
+        )
+        .unwrap()
     };
 
     // A first proof makes the copy, and it is the commit's.
@@ -408,6 +424,17 @@ fn live_an_agent_writes_nothing_the_proof_reads() {
     assert!(
         !agents_copy.ok(),
         "the agent's container holds the copy of HEAD: {agents_copy:?}"
+    );
+
+    // A process the agent's run leaves behind, out of its process group and
+    // its session: it shares the proof's loopback for as long as it lives.
+    let left = agent("setsid sleep 600 > /dev/null 2>&1 < /dev/null & echo started");
+    assert!(left.ok() && left.stdout.contains("started"), "{left:?}");
+    assert!(
+        engine
+            .container_of(&file, &compose_project, nunki::compose::AGENT_SERVICE)
+            .unwrap()
+            .is_some()
     );
 
     // The battery runs on the copy and passes, as on `dev`.
@@ -451,6 +478,15 @@ fn live_an_agent_writes_nothing_the_proof_reads() {
         .expect("the battery is played at verification")
         .decision;
     assert_eq!(battery, nunki::gate::Decision::Passed);
+    // And the battery played with no process of the agent's run beside it:
+    // its container, with everything in it, was removed first.
+    assert_eq!(
+        engine
+            .container_of(&file, &compose_project, nunki::compose::AGENT_SERVICE)
+            .unwrap(),
+        None,
+        "the agent's container, and what its run left running, outlived the battery"
+    );
 
     // And a small campaign, launched, watched and read back.
     let go = || {
@@ -491,6 +527,52 @@ fn live_an_agent_writes_nothing_the_proof_reads() {
         nunki::mutants::Progress::Finished { survivors, .. } => assert_eq!(survivors, 2),
         other => panic!("expected a finished campaign, got {other:?}"),
     }
+
+    // The mission's code leaves a file in its copy's build cache, which a
+    // refresh keeps for the mission. A campaign outside missions, on the
+    // base's code, then runs in a copy of its own and never sees it: the
+    // stand-in reports `seen` if it does.
+    let left_by_mission = proof("mkdir -p target && echo mission > target/left-by-mission");
+    assert!(left_by_mission.ok(), "{left_by_mission:?}");
+    nunki::offmission::run(
+        &project,
+        &slot,
+        engine.clone(),
+        "rust",
+        &nunki::offmission::Asked {
+            base: "dev",
+            form: nunki::offmission::Form::Whole,
+            minutes: 720,
+        },
+    )
+    .unwrap();
+    let mut read = None;
+    for _ in 0..120 {
+        match nunki::mutants::read_back_off_mission(&project, &slot, engine.clone()).unwrap() {
+            Some(nunki::mutants::Progress::Running { .. }) => {
+                std::thread::sleep(std::time::Duration::from_millis(500))
+            }
+            other => {
+                read = Some(other);
+                break;
+            }
+        }
+    }
+    assert!(read.is_some(), "the campaign outside missions never ended");
+    let owed: Vec<String> = nunki::offmission::read_debt(&project.hq_root)
+        .unwrap()
+        .owed
+        .into_iter()
+        .map(|o| o.survivor.id)
+        .collect();
+    assert!(
+        owed.contains(&"src/lib.rs:1".to_string()),
+        "the campaign outside missions measured nothing: {owed:?} ({read:?})"
+    );
+    assert!(
+        !owed.contains(&"seen".to_string()),
+        "the campaign outside missions ran in the last mission's copy: {owed:?}"
+    );
 }
 
 /// The named volumes `service` mounts in `doc`, as (name, path in the

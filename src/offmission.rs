@@ -691,6 +691,10 @@ pub fn run(
     };
     let names = mutants::names_by_stack(&judged, &named).map_err(MutantsError::Launch)?;
 
+    // A copy and caches of its own, never the last mission's: only the
+    // base's code, which the human merged, has ever run in them.
+    crate::run::proof_off_mission(engine.as_ref(), project, slot, stack)
+        .map_err(|e| crate::exec::ExecError::Run(Box::new(e)))?;
     crate::exec::refresh_to(
         project,
         slot,

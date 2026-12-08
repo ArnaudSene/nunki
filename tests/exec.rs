@@ -738,3 +738,59 @@ fn a_campaign_is_spawned_in_the_proof_container() {
         "{asked:?}"
     );
 }
+
+/// No process of an agent's run is left while a proof plays: before every
+/// door into the copy runs anything there, the agent's container is
+/// stopped and removed — the whole of its PID namespace with it, whatever
+/// process group a process left for. `--tree` runs in that container, and
+/// stops nothing.
+#[test]
+fn the_agents_container_is_stopped_before_any_proof_plays() {
+    use nunki::compose::{AGENT_SERVICE, PROOF_SERVICE};
+    use nunki::engine::fake::{Call, FakeEngine};
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, head) = committed_slot(dir.path());
+    let up = || {
+        Arc::new(
+            FakeEngine::default()
+                .with_container(PROOF_SERVICE, "proof1234")
+                .with_container(AGENT_SERVICE, "agent1234"),
+        )
+    };
+    let stopped_then_played = |door: &str, fake: &FakeEngine| {
+        let calls = fake.calls();
+        let stop = calls
+            .iter()
+            .position(|c| matches!(c, Call::Stop(_, s) if s == &vec![AGENT_SERVICE.to_string()]))
+            .unwrap_or_else(|| panic!("{door}: the agent's container was not stopped: {calls:?}"));
+        let played = calls
+            .iter()
+            .position(|c| matches!(c, Call::Exec(_, s, _) if s == PROOF_SERVICE))
+            .unwrap_or_else(|| panic!("{door}: nothing played: {calls:?}"));
+        assert!(stop < played, "{door}: played before the stop: {calls:?}");
+        // Only the agent's: the proof's and the firewall's stay up.
+        assert!(
+            !calls.iter().any(|c| matches!(c, Call::Stop(_, s)
+                if s.iter().any(|s| s != AGENT_SERVICE))),
+            "{door}: {calls:?}"
+        );
+    };
+
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Proof).unwrap();
+    stopped_then_played("run on the copy", &fake);
+    let fake = up();
+    exec::refresh(&project, &slot, fake.clone()).unwrap();
+    stopped_then_played("refresh", &fake);
+    let fake = up();
+    exec::refresh_to(&project, &slot, fake.clone(), "HEAD", &head).unwrap();
+    stopped_then_played("refresh to a commit", &fake);
+
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Tree).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| matches!(c, Call::Stop(..))),
+        "{:?}",
+        fake.calls()
+    );
+}

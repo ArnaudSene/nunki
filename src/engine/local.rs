@@ -211,9 +211,16 @@ impl Engine for LocalEngine {
     /// The switch a profile change performs, and it really ends what is
     /// running: a detached campaign dies with the container it lives in, and
     /// a double where it survived would prove the opposite of the truth.
-    fn stop(&self, _file: &Path, _project: &str, _services: &[&str]) -> Result<(), EngineError> {
-        self.end_everything();
-        *self.up.lock().unwrap() = false;
+    ///
+    /// Every process this engine starts is the proof container's — a
+    /// campaign, a refresh — so a stop that does not name the proof
+    /// container ends none of them: stopping the agent's, as every proof
+    /// does first ([`crate::exec`]), leaves a campaign in flight running.
+    fn stop(&self, _file: &Path, _project: &str, services: &[&str]) -> Result<(), EngineError> {
+        if services.contains(&crate::compose::PROOF_SERVICE) {
+            self.end_everything();
+            *self.up.lock().unwrap() = false;
+        }
         Ok(())
     }
 

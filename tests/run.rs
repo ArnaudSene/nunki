@@ -4666,3 +4666,123 @@ fn the_proofs_caches_are_its_own_and_belong_to_one_mission() {
         }
     }
 }
+
+/// A campaign outside missions runs in a proof container whose copy and
+/// caches are its own: the slot's profile, as the last mission's launch
+/// wrote it, is pointed at `nunki-<slot>-proof.off-mission.base…` and
+/// lifted again. It names none of that mission's proof volumes, and keeps
+/// the proof's binds and the agent as they were. What that mission's code
+/// left in its copy, its `target/` or its registry is never read by the
+/// base's campaign.
+#[test]
+fn a_campaign_outside_missions_gets_a_copy_and_caches_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let (plan, before) = profile_for(&project, &slot, &header, Role::Coder);
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    std::fs::write(
+        &file,
+        nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap(),
+    )
+    .unwrap();
+
+    run::proof_off_mission(&engine, &project, &slot, "rust").unwrap();
+
+    let after: nunki::yaml::Value =
+        nunki::yaml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mounts = |doc: &nunki::yaml::Value, service: &str| -> Vec<String> {
+        doc["services"][service]["volumes"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    let named = |doc: &nunki::yaml::Value| -> Vec<String> {
+        mounts(doc, nunki::compose::PROOF_SERVICE)
+            .into_iter()
+            .filter(|m| !m.starts_with('/'))
+            .collect()
+    };
+    let registry = "/home/agent/.cargo/registry";
+    assert_eq!(
+        named(&after),
+        vec![
+            format!(
+                "{}:{}",
+                run::proof_volume("one", run::OFF_MISSION, run::OFF_MISSION_FRAMING),
+                nunki::exec::PROOF_AT
+            ),
+            format!(
+                "{}:{registry}",
+                run::proof_cache_volume(
+                    "one",
+                    run::OFF_MISSION,
+                    run::OFF_MISSION_FRAMING,
+                    registry
+                )
+            ),
+        ]
+    );
+    // None of the mission's proof volumes, which it did name before.
+    let theirs = run::proof_volume("one", "m1", FRAMING);
+    assert!(named(&before).iter().any(|m| m.starts_with(&theirs)));
+    assert!(
+        !named(&after).iter().any(|m| m.starts_with(&theirs)),
+        "{:?}",
+        named(&after)
+    );
+    // Declared, so Compose makes them.
+    let declared = after["volumes"].as_mapping().unwrap();
+    for m in named(&after) {
+        let name = m.split(':').next().unwrap().to_string();
+        assert!(
+            declared.contains_key(&nunki::yaml::Value::from(name.clone())),
+            "{name}"
+        );
+    }
+    // The proof's binds, and the agent, untouched.
+    let binds = |doc: &nunki::yaml::Value| -> Vec<String> {
+        mounts(doc, nunki::compose::PROOF_SERVICE)
+            .into_iter()
+            .filter(|m| m.starts_with('/'))
+            .collect()
+    };
+    assert_eq!(binds(&after), binds(&before));
+    assert_eq!(
+        mounts(&after, nunki::compose::AGENT_SERVICE),
+        mounts(&before, nunki::compose::AGENT_SERVICE)
+    );
+    // And lifted again, so the proof container is recreated on them.
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|c| matches!(c, nunki::engine::fake::Call::Up(_))),
+        "{:?}",
+        engine.calls()
+    );
+    // No mission's framing is `base`: a framing is twelve hexadecimal digits.
+    assert_eq!(run::new_framing().len(), 12);
+    assert!(run::new_framing().chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+/// A profile with no proof container — one written before it existed — is
+/// refused, not lifted for a campaign outside missions.
+#[test]
+fn a_profile_with_no_proof_container_is_not_used_outside_missions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "services:\n  agent:\n    volumes: []\n").unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let err = run::proof_off_mission(&engine, &project, &slot, "rust").unwrap_err();
+    assert!(err.to_string().contains("no proof container"), "{err}");
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+}

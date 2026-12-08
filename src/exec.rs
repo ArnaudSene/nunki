@@ -117,8 +117,17 @@ pub fn run(
     let at = match on {
         On::Proof => {
             refuse_under_a_campaign(project, slot)?;
+            before_a_proof(&engine, &file, &compose_project)?;
             let head = git::slot_head(&slot.tree)?;
-            refresh_at(&engine, &file, &compose_project, &slot.tree, "HEAD", &head)?;
+            refresh_at(
+                &engine,
+                &file,
+                &compose_project,
+                &slot.tree,
+                &copy_caches(project),
+                "HEAD",
+                &head,
+            )?;
             PROOF_AT.to_string()
         }
         // The working tree is the agent's, and no campaign touches it.
@@ -154,6 +163,37 @@ pub fn proof_spawner(
         &crate::compose::project_name(&project.session(), slot)?,
         PROOF_SERVICE,
     ))
+}
+
+/// What runs before any proof plays in the copy: no process of an agent's
+/// run is left beside it.
+///
+/// The proof container shares the firewall's network namespace with the
+/// agent's (SPEC 4.1 bis), so a process an agent's run left behind — a
+/// server started in the background, a `sleep` holding a port — shares the
+/// proof's loopback and its abstract unix sockets: it can squat a port a
+/// test binds, or answer a test's own loopback server. So the agent's
+/// container is **stopped and removed** first. Removing a container ends
+/// every process in its PID namespace, whatever process group or session
+/// it left for — a `setsid`, a double fork — which ending the run's process
+/// group would not reach. The next launch lifts it again; `nunki exec
+/// --tree` lifts it again on demand ([`lift_if_down`]).
+///
+/// Whether an agent's run can be live here: not from `verify`, which plays
+/// the gates after a run has ended and launches the next one only once they
+/// are played, and starts a campaign only between runs; nor from `nunki
+/// mutants run`, which refuses a slot a mission occupies. But `nunki exec`
+/// and `nunki mission gates` are typed by a human, at
+/// any time: a proof asked for during a run ends that run with its
+/// container, the same way, rather than play beside it. `verify` then reads
+/// the run back as one whose container went away.
+fn before_a_proof(
+    engine: &Arc<dyn Engine>,
+    file: &std::path::Path,
+    compose_project: &str,
+) -> Result<(), ExecError> {
+    engine.stop(file, compose_project, &[AGENT_SERVICE])?;
+    Ok(())
 }
 
 /// A campaign in flight owns the clean copy of `HEAD`.
@@ -197,8 +237,17 @@ pub fn refresh(project: &Project, slot: &Slot, engine: Arc<dyn Engine>) -> Resul
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
+    before_a_proof(&engine, &file, &compose_project)?;
     let head = git::slot_head(&slot.tree)?;
-    refresh_at(&engine, &file, &compose_project, &slot.tree, "HEAD", &head)
+    refresh_at(
+        &engine,
+        &file,
+        &compose_project,
+        &slot.tree,
+        &copy_caches(project),
+        "HEAD",
+        &head,
+    )
 }
 
 /// [`refresh`], to `rev` of the slot's tree rather than its `HEAD`: a ref
@@ -220,7 +269,16 @@ pub fn refresh_to(
     refuse_under_a_campaign(project, slot)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     lift_if_down(&engine, project, &file, &compose_project, PROOF_SERVICE)?;
-    refresh_at(&engine, &file, &compose_project, &slot.tree, rev, commit)
+    before_a_proof(&engine, &file, &compose_project)?;
+    refresh_at(
+        &engine,
+        &file,
+        &compose_project,
+        &slot.tree,
+        &copy_caches(project),
+        rev,
+        commit,
+    )
 }
 
 /// Lift the slot's containers when `service`'s is down, and leave them as
@@ -252,6 +310,22 @@ fn lift_if_down(
     Ok(())
 }
 
+/// The cache paths the copy keeps across refreshes, relative to it: those
+/// every judged stack declares in its `writable.txt` ([`crate::run::writable`])
+/// — for Rust `target`; for Python `.venv`, `mutants` and the test and
+/// linter caches; for Next.js `node_modules`, `.next` and the reports. The
+/// same list that names what an execution must still write when the tree is
+/// read-only, and the stack's, never the project's ignore rules.
+pub fn copy_caches(project: &Project) -> Vec<String> {
+    let mut caches: Vec<String> = Vec::new();
+    for path in crate::run::writable(project, &crate::run::stack_of(project)) {
+        if !caches.contains(&path) {
+            caches.push(path);
+        }
+    }
+    caches
+}
+
 /// Bring the copy to `commit`, which the slot's host mirror must hold, and
 /// check that what it holds afterwards is that commit's tree, byte for
 /// byte. `rev` is what the caller asked for, named when it cannot be found.
@@ -280,14 +354,22 @@ fn lift_if_down(
 /// checked, not only the commit id: `HEAD`'s tree is the one the host read
 /// in the mirror, and the work tree differs from it in nothing.
 ///
-/// `git clean` without `-x`: it removes what a previous proof left untracked
-/// in the copy, and keeps everything the project ignores — the build cache,
-/// which belongs to this mission's copy ([`crate::run::proof_volume`]).
+/// **The copy is the commit's files and the declared caches, nothing else.**
+/// The work tree is cleaned with `-x` before git reads it — so no
+/// `.gitattributes` or `.gitignore` a proof planted is read by the checkout
+/// — and again after. Each clean spares only the cache paths the stack
+/// declares for the copy ([`copy_caches`]), by name, never by the project's
+/// ignore rules, which a proof can write. The content is then checked
+/// without the stat cache (`update-index --really-refresh`, then `diff`),
+/// and an untracked file outside those caches fails the refresh, named.
+/// The caches themselves — for Rust, `target/` — keep what the mission's
+/// own code left there, the owner's ruling of 2026-12-08.
 fn refresh_at(
     engine: &Arc<dyn Engine>,
     file: &std::path::Path,
     compose_project: &str,
     tree: &std::path::Path,
+    caches: &[String],
     rev: &str,
     commit: &str,
 ) -> Result<(), ExecError> {
@@ -310,7 +392,7 @@ fn refresh_at(
         &[
             "/bin/sh".to_string(),
             "-c".to_string(),
-            refresh_script(commit, &content),
+            refresh_script(commit, &content, caches),
         ],
     )?;
     if out.ok() {
@@ -331,7 +413,19 @@ fn refresh_at(
 /// rebuilt, `commit` fetched from the mirror into it and checked out, and its
 /// tree checked to be `content`. Public so that a test can read what is run
 /// without a container.
-pub fn refresh_script(commit: &str, content: &str) -> String {
+pub fn refresh_script(commit: &str, content: &str, caches: &[String]) -> String {
+    // Each cache path the stack declares, by name and anchored at the copy's
+    // root: the only thing a clean spares, and the only untracked thing the
+    // final check allows. Never the project's own ignore rules, which a
+    // proof can write (`-x`).
+    let spared: String = caches
+        .iter()
+        .map(|path| format!(" -e {}", quote(&format!("/{path}/"))))
+        .collect();
+    let allowed: String = caches
+        .iter()
+        .map(|path| format!(" --exclude={}", quote(&format!("/{path}/"))))
+        .collect();
     format!(
         "set -eu\n\
          mirror={MIRROR_AT}\n\
@@ -354,13 +448,21 @@ pub fn refresh_script(commit: &str, content: &str) -> String {
          \x20 rm -rf \"$copy/.git\"\n\
          fi\n\
          g init --quiet --template= --object-format=\"$format\" \"$copy\"\n\
+         c clean -qffdx{spared}\n\
          c -c transfer.fsckObjects=true fetch --quiet --no-tags --no-write-fetch-head \
          \"$mirror\" {wanted}\n\
          c checkout --quiet --force --detach {commit}\n\
-         c clean -qdff\n\
+         c clean -qffdx{spared}\n\
          test \"$(c rev-parse HEAD)\" = {commit}\n\
          test \"$(c rev-parse 'HEAD^{{tree}}')\" = {content}\n\
-         c diff --quiet HEAD --\n",
+         c update-index -q --really-refresh\n\
+         c diff --quiet HEAD --\n\
+         extra=$(c ls-files --others{allowed})\n\
+         if [ -n \"$extra\" ]; then\n\
+         \x20 echo \"the copy holds files outside the commit and its declared caches:\" >&2\n\
+         \x20 echo \"$extra\" >&2\n\
+         \x20 exit 4\n\
+         fi\n",
         wanted = quote(&format!("+{commit}:refs/nunki/proof")),
         commit = quote(commit),
         content = quote(content),
