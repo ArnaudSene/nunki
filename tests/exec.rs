@@ -470,7 +470,11 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     // Alpine plus git, and the proof run as the host's uid, as a real
     // profile runs it: as root, the fetch from the host-owned mirror is
     // refused (`common::proof_fixture` says why).
-    let (proof_image, proof_user) = common::proof_fixture();
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     let volume = nunki::run::proof_volume(&slot.name, "m1", "execlive");
     // The mirror exists before anything mounts it, as it does for every slot
     // nunki makes: a bind whose source is missing is created by the engine,
@@ -495,7 +499,7 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
              \x20     - {volume}:{PROOF_AT}\n\
              \x20     - {mirror}:{mirror_at}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
+             \x20     - '{run_tmpfs}'\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",

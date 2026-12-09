@@ -860,10 +860,10 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
              \x20   volumes:\n\
              \x20     - {out}:/work/out\n\
              \x20   tmpfs:\n\
-             \x20     - {run_dir}\n\
+             \x20     - '{run_tmpfs}'\n\
              \x20   command: [\"sleep\", \"600\"]\n",
             out = out.display(),
-            run_dir = nunki::engine::spawn::RUN_DIR,
+            run_tmpfs = common::proof_run_tmpfs(),
         ),
     )
     .unwrap();
@@ -1073,7 +1073,11 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
     // The proof run as the host's uid, as a real profile runs it: as root,
     // the fetch from the host-owned mirror is refused
     // (`common::proof_fixture` says why).
-    let (proof_image, proof_user) = common::proof_fixture();
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     std::fs::write(
         &file,
         format!(
@@ -1091,7 +1095,7 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
              \x20     - {mirror}:{mirror_at}:ro\n\
              \x20     - {script}:{script_at}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
+             \x20     - '{run_tmpfs}'\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",

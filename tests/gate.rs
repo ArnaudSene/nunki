@@ -1098,7 +1098,11 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
     // And the proof run as the host's uid, as a real profile runs it: as
     // root, the fetch from the host-owned mirror is refused
     // (`common::proof_fixture` says why).
-    let (proof_image, proof_user) = common::proof_fixture();
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        ..
+    } = common::proof_fixture();
     let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
     // The mirror exists before anything mounts it, as it does for every
     // slot nunki makes: the proof container fetches the copy from it.

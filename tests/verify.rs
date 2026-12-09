@@ -498,7 +498,11 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     // The proof run as the host's uid, as a real profile runs it: as root,
     // the fetch from the host-owned mirror is refused
     // (`common::proof_fixture` says why).
-    let (proof_image, proof_user) = common::proof_fixture();
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     std::fs::write(
         &file,
         format!(
@@ -520,7 +524,7 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20     - {stack}/{campaign}:{stack_at}/{campaign}:ro\n\
              \x20     - {stack}/{security}:{stack_at}/{security}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
+             \x20     - '{run_tmpfs}'\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",

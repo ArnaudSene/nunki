@@ -230,11 +230,29 @@ where
     })
 }
 
-/// The image a live fixture's proof container runs, and the `user:` it
-/// runs as: alpine with git, its mount points owned by the host's uid, run
-/// as that uid — as a real stack image owns its mount points, and as a
-/// real profile runs the proof (`compose::generate` writes `user:` from
-/// the host's ids).
+/// What a live fixture's proof service is made of, as a real profile
+/// makes it: its image, the `user:` it runs as, and its `/run/nunki`
+/// tmpfs. Every fixture takes all three from [`proof_fixture`], so none
+/// drifts from the profile `compose::generate` writes.
+#[allow(dead_code)]
+pub struct ProofFixture {
+    /// Alpine with git, its mount points owned by the host's uid.
+    pub image: String,
+    /// The host's `uid:gid`.
+    pub user: String,
+    /// `/run/nunki:uid=<uid>,gid=<gid>,mode=0700`, as the proof's tmpfs is
+    /// declared in a real profile. Declared bare, the engine mounts it owned
+    /// by root, and a proof run as the host's uid cannot publish a
+    /// campaign's process id there: "the run never published its process id
+    /// in the container" (measured by the HQ on a native Linux engine).
+    pub run_tmpfs: String,
+}
+
+/// The image a live fixture's proof container runs, the `user:` it runs
+/// as, and its `/run/nunki` tmpfs: alpine with git, its mount points owned
+/// by the host's uid, run as that uid — as a real stack image owns its
+/// mount points, and as a real profile runs the proof (`compose::generate`
+/// writes `user:` and the tmpfs from the host's ids).
 ///
 /// Never as root. The mirror a proof fetches from belongs to the host's
 /// user, and git refuses a repository another uid owns. The refresh's own
@@ -246,7 +264,7 @@ where
 /// sharing hides the mismatch). Built once per uid; later builds come from
 /// the engine's cache.
 #[allow(dead_code)]
-pub fn proof_fixture() -> (String, String) {
+pub fn proof_fixture() -> ProofFixture {
     let (uid, gid) = nunki::image::host_ids();
     let tag = format!("nunki/proof-fixture:{uid}-{gid}");
     let context = tempfile::tempdir().unwrap();
@@ -270,5 +288,20 @@ pub fn proof_fixture() -> (String, String) {
         "building {tag} failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    (tag, format!("{uid}:{gid}"))
+    ProofFixture {
+        image: tag,
+        user: format!("{uid}:{gid}"),
+        run_tmpfs: proof_run_tmpfs(),
+    }
+}
+
+/// A proof container's `/run/nunki` tmpfs, as a real profile declares it:
+/// owned by the host's uid, mode 0700 ([`ProofFixture::run_tmpfs`]).
+#[allow(dead_code)]
+pub fn proof_run_tmpfs() -> String {
+    let (uid, gid) = nunki::image::host_ids();
+    format!(
+        "{}:uid={uid},gid={gid},mode=0700",
+        nunki::engine::spawn::RUN_DIR
+    )
 }
