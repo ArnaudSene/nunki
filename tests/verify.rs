@@ -495,10 +495,14 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
         .to_path_buf();
     let file = nunki::run::profile_path(&world.project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // `safe.directory` for the reason `tests/exec.rs` gives: the fixture
-    // runs as root so `apk` can install git, and on Linux git then refuses
-    // the mounted tree as "dubious ownership" (measured on the ubuntu
-    // runner); a real profile runs as the host's uid and is never asked.
+    // The proof run as the host's uid, as a real profile runs it: as root,
+    // the fetch from the host-owned mirror is refused
+    // (`common::proof_fixture` says why).
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     std::fs::write(
         &file,
         format!(
@@ -511,7 +515,8 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20     - /run/nunki\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              \x20 proof:\n\
-             \x20   image: alpine:3.20\n\
+             \x20   image: {proof_image}\n\
+             \x20   user: '{proof_user}'\n\
              \x20   volumes:\n\
              \x20     - {volume}:{proof}\n\
              \x20     - {mirror}:{mirror_at}:ro\n\
@@ -519,15 +524,8 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20     - {stack}/{campaign}:{stack_at}/{campaign}:ro\n\
              \x20     - {stack}/{security}:{stack_at}/{security}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
-             \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-             git config --global --add safe.directory '*' && sleep 600\"]\n\
-             \x20   healthcheck:\n\
-             \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-             \x20     interval: 1s\n\
-             \x20     timeout: 2s\n\
-             \x20     retries: 60\n\
-             \x20     start_period: 1s\n\
+             \x20     - '{run_tmpfs}'\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",
             tree = world.tree.display(),

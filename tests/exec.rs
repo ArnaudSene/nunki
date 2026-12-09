@@ -467,22 +467,14 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     };
     let file = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // Alpine plus git: this test is about what the copy contains, not about
-    // ownership — that one is settled by the mount point nunki's own image
-    // layer creates, and measured there.
-    //
-    // Which is why `safe.directory` is set below. A real profile runs as the
-    // host's own uid (`compose::generate` writes `user:`), so git in the
-    // container and the owner of the mounted tree are the same person and it
-    // never asks. This fixture runs as root, because it installs git at
-    // start-up and `apk` needs to. On Linux git then refuses the host-owned
-    // mirror —
-    // "detected dubious ownership", measured on the ubuntu runner — while on
-    // macOS the engine's file sharing hides the mismatch and it passes. The
-    // fixture says out loud what the real profile gets by construction. The
-    // refresh reads no global configuration, so it says `safe.directory` for
-    // its two repositories on its own command line; the global one here is
-    // for the commands this test runs in the copy.
+    // Alpine plus git, and the proof run as the host's uid, as a real
+    // profile runs it: as root, the fetch from the host-owned mirror is
+    // refused (`common::proof_fixture` says why).
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     let volume = nunki::run::proof_volume(&slot.name, "m1", "execlive");
     // The mirror exists before anything mounts it, as it does for every slot
     // nunki makes: a bind whose source is missing is created by the engine,
@@ -501,20 +493,14 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
              \x20     - {tree}:{tree_at}\n\
              \x20   command: [\"sleep\", \"600\"]\n\
              \x20 proof:\n\
-             \x20   image: alpine:3.20\n\
+             \x20   image: {proof_image}\n\
+             \x20   user: '{proof_user}'\n\
              \x20   volumes:\n\
              \x20     - {volume}:{PROOF_AT}\n\
              \x20     - {mirror}:{mirror_at}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
-             \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-             git config --global --add safe.directory '*' && sleep 600\"]\n\
-             \x20   healthcheck:\n\
-             \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-             \x20     interval: 1s\n\
-             \x20     timeout: 2s\n\
-             \x20     retries: 60\n\
-             \x20     start_period: 1s\n\
+             \x20     - '{run_tmpfs}'\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",
             tree = tree.display(),

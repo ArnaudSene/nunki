@@ -229,3 +229,79 @@ where
         }
     })
 }
+
+/// What a live fixture's proof service is made of, as a real profile
+/// makes it: its image, the `user:` it runs as, and its `/run/nunki`
+/// tmpfs. Every fixture takes all three from [`proof_fixture`], so none
+/// drifts from the profile `compose::generate` writes.
+#[allow(dead_code)]
+pub struct ProofFixture {
+    /// Alpine with git, its mount points owned by the host's uid.
+    pub image: String,
+    /// The host's `uid:gid`.
+    pub user: String,
+    /// `/run/nunki:uid=<uid>,gid=<gid>,mode=0700`, as the proof's tmpfs is
+    /// declared in a real profile. Declared bare, the engine mounts it owned
+    /// by root, and a proof run as the host's uid cannot publish a
+    /// campaign's process id there: "the run never published its process id
+    /// in the container" (measured by the HQ on a native Linux engine).
+    pub run_tmpfs: String,
+}
+
+/// The image a live fixture's proof container runs, the `user:` it runs
+/// as, and its `/run/nunki` tmpfs: alpine with git, its mount points owned
+/// by the host's uid, run as that uid — as a real stack image owns its
+/// mount points, and as a real profile runs the proof (`compose::generate`
+/// writes `user:` and the tmpfs from the host's ids).
+///
+/// Never as root. The mirror a proof fetches from belongs to the host's
+/// user, and git refuses a repository another uid owns. The refresh's own
+/// `-c safe.directory` covers git's reads of the mirror, not the fetch: git
+/// does not hand command-line configuration to the `upload-pack` it spawns
+/// for a local fetch. And the refresh reads no global configuration
+/// (`GIT_CONFIG_GLOBAL=/dev/null`). As root, the fetch failed on "dubious
+/// ownership" (measured by the HQ on a native Linux engine; macOS file
+/// sharing hides the mismatch). Built once per uid; later builds come from
+/// the engine's cache.
+#[allow(dead_code)]
+pub fn proof_fixture() -> ProofFixture {
+    let (uid, gid) = nunki::image::host_ids();
+    let tag = format!("nunki/proof-fixture:{uid}-{gid}");
+    let context = tempfile::tempdir().unwrap();
+    std::fs::write(
+        context.path().join("Dockerfile"),
+        format!(
+            "FROM alpine:3.20\n\
+             RUN apk add --no-cache git\n\
+             RUN mkdir -p /work/proof /work/stack /nunki /run/nunki \
+             && chown -R {uid}:{gid} /work /nunki\n"
+        ),
+    )
+    .unwrap();
+    let out = std::process::Command::new("docker")
+        .args(["build", "-q", "-t", &tag])
+        .arg(context.path())
+        .output()
+        .expect("docker is on the path");
+    assert!(
+        out.status.success(),
+        "building {tag} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ProofFixture {
+        image: tag,
+        user: format!("{uid}:{gid}"),
+        run_tmpfs: proof_run_tmpfs(),
+    }
+}
+
+/// A proof container's `/run/nunki` tmpfs, as a real profile declares it:
+/// owned by the host's uid, mode 0700 ([`ProofFixture::run_tmpfs`]).
+#[allow(dead_code)]
+pub fn proof_run_tmpfs() -> String {
+    let (uid, gid) = nunki::image::host_ids();
+    format!(
+        "{}:uid={uid},gid={gid},mode=0700",
+        nunki::engine::spawn::RUN_DIR
+    )
+}
