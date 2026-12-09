@@ -273,7 +273,7 @@ section 3.1 doit exister quel que soit l'exécutant :
 | exécuter du code sur l'hôte par la configuration git du slot | aucun git de `nunki` ne tourne dans un slot : un **miroir** à côté du slot, hors de tout montage, écrit par l'hôte seul, reçoit ses commits par un fetch qui hache chaque objet ; ses refs sont lues dans leurs fichiers, avec une borne de taille ; configuration système et globale coupées, aucune variable `GIT_*` héritée, objets de remplacement ignorés. Aucun git n'est lancé dans l'arbre du slot : un gitlink est refusé et la descente dans les sous-modules coupée ; un slot dont le magasin d'objets nomme des alternates, ou porte autre chose que des fichiers et des répertoires ordinaires, est refusé avant d'être lu | un humain qui lance `nunki` depuis l'intérieur d'un slot y lance `git rev-parse`, qui lit sans exécuter. Un fichier spécial (une FIFO) dans un dépôt imbriqué non suivi peut bloquer la porte 1 : c'est la disponibilité, pas l'exécution |
 | démarrer un conteneur avec le pouvoir du moteur par le fichier de services du projet | le fichier est à l'humain : il est lu au commit d'où part la branche de la mission, par le miroir, jamais dans l'arbre ni dans les commits de la branche, et la porte 4 refuse tout commit d'agent qui le touche ; il est relu dans un **modèle fermé** dont `nunki` émet son propre rendu (aucune clé hors modèle, aucune interpolation, aucune fonctionnalité YAML qui porte un sens au-delà du parseur) ; un profil ne lève ce rendu que si un humain en a approuvé l'empreinte (`nunki services --approve`, conservée dans `hq/services.json`, jamais monté) ; les services sont clôturés par `nunki` (4.1 bis) | un humain qui approuve sans lire le rendu ; un humain malveillant qui écrit dans le HQ |
 | configurer le harnais d'un autre rôle ou d'une autre mission | le harnais démarre hors de l'arbre, dans un répertoire en lecture seule qui ne porte que le lien vers `AGENTS.md` ; son état, les caches et les répertoires d'écriture de la sécurité sont des volumes par cadrage de mission et par rôle | du code de l'arbre exécuté dans le conteneur d'un rôle — un `build.rs`, un test, le script de lancement — peut encore écrire l'état du harnais **de ce rôle** pendant son run ; il se voit dans le diff, et seule la séparation du harnais et du code qu'il exécute le fermerait |
-| qu'un rôle transmette au suivant ce qui n'est pas dans son commit | l'arbre est passé à son commit et son répertoire git reconstruit depuis le miroir à chaque changement de rôle et au démarrage d'une mission ; l'état du harnais et les caches sont par cadrage de mission et par rôle | le code du commit lui-même — un `build.rs`, un test, le script de lancement — s'exécute dans le conteneur du rôle suivant ; il est dans le diff, et seule la séparation du harnais et du code qu'il exécute le fermerait. `/work/proof` reste propre au slot |
+| qu'un rôle transmette au suivant ce qui n'est pas dans son commit | l'arbre est passé à son commit et son répertoire git reconstruit depuis le miroir à chaque changement de rôle et au démarrage d'une mission ; l'état du harnais et les caches sont par cadrage de mission et par rôle | le code du commit lui-même — un `build.rs`, un test, le script de lancement — s'exécute dans le conteneur du rôle suivant ; il est dans le diff, et seule la séparation du harnais et du code qu'il exécute le fermerait. La copie propre de `HEAD` et ses caches vivent dans le conteneur de preuve, qu'aucun agent n'atteint, et sont par cadrage de mission (4.1) : ce que le code du commit laisse dans un cache gardé n'est relu que par les preuves de la même mission |
 | question bloquante | le mode sans interface (4.3) : ce qui aurait demandé est refusé ; le contrat de run et le journal | — |
 
 Un hook, un plugin ou un réglage de harnais peut **doubler** une de ces lignes
@@ -371,7 +371,7 @@ bibliothèque.
 | les chemins protégés | une liste déclarative par projet, **deux modes** : refuser, refuser seulement si le fichier existe déjà sur la base. Le mode « demander » a disparu : rien ne peut demander en autonome | la porte de périmètre, et l'adaptateur harnais s'il double ; le codeur, par son prompt de rôle, qui les nomme parce que `nunki.yaml` n'est pas dans son conteneur |
 | la batterie | un script par projet, cousu depuis un fragment par stack | la porte « batterie », la CI |
 | la configuration du projet | `nunki.yaml` dans le home du projet (`~/.nunki/<id>/nunki.yaml`), **hors du dépôt**, et qui nomme le dépôt auquel il appartient (`root:`) — le home porte l'identifiant de la session, jamais le nom du dossier, et `root:` reste la source de vérité si le registre et le home se contredisent : harnais, stacks, branches protégées, chemins protégés, liste blanche par stack, borne de volets, niveau d'exigence par défaut (`rigor:`), seuil de mutation du niveau `standard` (`mutation_threshold:`, un pourcentage entier de 1 à 100, 80 par défaut, refusé hors de cet intervalle), délais, dossier des identifiants de test, script de lancement (`run:`), modèle du harnais (`model:` — aucun nom n'est vérifié contre une liste : `nunki` connaît des harnais, pas des modèles, et c'est le harnais qui refuse ce qu'il ne connaît pas), mode de permission (`permission_mode:`, `auto` par défaut — voir le tableau des harnais en 4.3), fichier de services du projet (`services_file:`) et qui tient les branches protégées côté forge (`forge_protection:`, `forge` par défaut ou `by_hand`). `MISSION.md` prime sur lui pour ce qu'il redéclare | `nunki` |
-| le conteneur | un **Dockerfile** par stack (les anciennes « features » deviennent des étapes, l'image pré-crée les points de montage avec l'uid de l'hôte) et un fichier **Compose par profil, généré par `nunki`** à chaque lancement — voir 4.2. **Tous les conteneurs d'agent sont autonomes** : derrière un pare-feu en liste blanche, sans supervision humaine dedans, arrêtables par `nunki`. Deux variantes d'un même profil autonome — **mission** (codeur : aucun service externe) et **système** (intégrateur et sécurité : pare-feu élargi aux services déclarés, identifiants de test montés, services à côté). Un profil **interactif** n'existe que pour un seul usage possible : héberger le **HQ** lui-même si l'humain choisit de le faire tourner en conteneur plutôt que sur sa machine ; un `devcontainer.json` de quelques lignes est la **vue IDE** de ce profil, et rien de plus. Aucun agent ne tourne jamais en interactif | le moteur de conteneurs, par sa commande Compose |
+| le conteneur | un **Dockerfile** par stack (les anciennes « features » deviennent des étapes, l'image pré-crée les points de montage avec l'uid de l'hôte) et un fichier **Compose par profil, généré par `nunki`** à chaque lancement — voir 4.2. **Tous les conteneurs d'agent sont autonomes** : derrière un pare-feu en liste blanche, sans supervision humaine dedans, arrêtables par `nunki`. Deux variantes d'un même profil autonome — **mission** (codeur : aucun service externe) et **système** (intégrateur et sécurité : pare-feu élargi aux services déclarés, identifiants de test montés, services à côté). Un profil **interactif** n'existe que pour un seul usage possible : héberger le **HQ** lui-même si l'humain choisit de le faire tourner en conteneur plutôt que sur sa machine ; un `devcontainer.json` de quelques lignes est la **vue IDE** de ce profil, et rien de plus. Aucun agent ne tourne jamais en interactif. Chaque profil autonome porte aussi un **conteneur de preuve**, sans agent : le seul à monter la copie propre de `HEAD` (4.2) et ses caches. Les portes jouées sur la copie et les campagnes de mutation y tournent. Même image, même uid, aucune capacité, dans l'espace réseau du pare-feu ; aucun harnais, aucun identifiant, aucun environnement de rôle | le moteur de conteneurs, par sa commande Compose |
 | le HQ du projet | `~/.nunki/<id>/hq/` : journal, tableau de bord, file de remontées, discussions, **et l'état de `nunki`** (4.2). Jamais monté dans un conteneur, hormis le dossier de chaque mission | le superviseur, `nunki` |
 | le registre des sessions | `~/.nunki/sessions.json` : une ligne par projet, **un identifiant et le chemin de son dépôt**, parce qu'un home nommé d'après le dossier du dépôt refuserait le second projet appelé `api` au lieu de le servir. C'est un **index**, jamais l'autorité : chaque home nomme son dépôt (`root:`), donc un registre perdu se reconstruit depuis les homes, et un registre qui contredit un home est refusé plutôt que suivi. `nunki init` ouvre une session, `nunki sessions` les liste, et `nunki adopt <id>` réinscrit un dépôt déplacé — en refusant tant que l'ancien chemin abrite encore un dépôt, qui est le projet de quelqu'un | `nunki` |
 
@@ -385,7 +385,28 @@ lecture seule, et la porte « arbre propre » ne doit pas le voir.
 | mission (codeur) | lecture-écriture | **hors de l'arbre**, au HQ : `~/.nunki/<projet>/hq/missions/<id>/`, monté dans le conteneur — **quatre fichiers en écriture** (`JOURNAL.md`, `PR.md`, `VERDICT.json`, `MUTANTS.triage.json`), le reste en lecture seule | aucun | aucun |
 | système (intégrateur) | lecture-écriture | idem, sauf `MUTANTS.triage.json`, en lecture seule : **trois fichiers en écriture** (`JOURNAL.md`, `PR.md`, `VERDICT.json`) | les fichiers nommés par la mission, en lecture seule, depuis le dossier réservé | ceux de la mission, à côté |
 | système (sécurité) | **lecture seule**, plus les répertoires d'écriture déclarés par la stack en volumes | idem, sauf `PR.md` et `MUTANTS.triage.json`, en lecture seule : **deux fichiers en écriture** (`JOURNAL.md`, `VERDICT.json`) | idem | idem, jamais arrêtés depuis le profil précédent |
+| preuve (aucun agent) | **jamais** : la copie propre de `HEAD` à la place, tirée du miroir du slot | en lecture seule, entier ; hors mission, aucun | aucun, même en profil système | ceux du profil, derrière le même pare-feu |
 | interactif (HQ) | lecture-écriture | tout `~/.nunki/<projet>/` | ce que l'humain décide | ce que l'humain décide |
+
+**La copie propre de `HEAD` n'est montée que dans le conteneur de
+preuve.** Aucun conteneur d'agent ne la monte, ni les caches de la
+preuve, quel que soit le rôle : ce qu'un agent y écrirait serait relu par
+la porte suivante sans paraître dans aucun diff. Copie et caches sont par
+cadrage de mission : une autre mission, ou la même recadrée, n'en relit
+rien.
+
+La copie est tirée du miroir que `nunki` tient sur l'hôte, monté en
+lecture seule, jamais de l'arbre que l'agent a habité. Son `.git` est
+refait à chaque remise à son commit, et git y tourne sans configuration,
+crochet ni remplacement d'objet qu'il n'ait posés. Remise à son commit,
+elle ne garde que les fichiers du commit et les caches que la stack
+déclare, nommément : un fichier que les règles d'ignorance du projet
+épargneraient, une FIFO, un socket sont retirés, et un chemin de cache
+sous lequel le commit suit un fichier est nettoyé comme le reste.
+
+Avant que rien ne joue dans la copie, le conteneur de l'agent est arrêté
+et retiré : aucun processus d'un run, même sorti de son groupe, ne tourne
+à côté d'une preuve.
 
 Dans chaque profil où tourne un harnais,
 `~/.nunki/<projet>/hq/start/<slot>/` est monté en lecture seule à
@@ -577,7 +598,7 @@ par un adaptateur (4.3), et le moteur de conteneurs que par un autre.
 | `nunki init <dépôt>` | rend un dépôt **existant** orchestrable. Dans le dépôt, en respectant 3.3 : un `AGENTS.md` absent — un point de départ pour les règles du projet, sans rien de `nunki` (4.1) —, un `CLAUDE.md` absent qui l'importe, et un `.gitattributes` absent — rien d'autre. Dans le home du projet (`~/.nunki/<projet>/`) : `nunki.yaml` avec la liste des chemins protégés, le HQ (`hq/`), et les fragments de stack (`stacks/<nom>/`) avec la batterie cousue et le Dockerfile. Crée ce qui n'existe pas ; ne dépose à côté que ce dont il a une version nouvelle à proposer (3.3) — jamais `AGENTS.md` ni `CLAUDE.md`, qui sont au projet : un `AGENTS.md` gardé, le résumé dit que rien de `nunki` n'y manque, puisque ses règles voyagent dans le prompt de rôle. Ne touche à rien d'autre, ne tient aucun manifeste, ne désinstalle rien. Rejouable. **Sur un terminal, un premier `init` demande** ce que `nunki.yaml` déclarera — les stacks et leurs répertoires, la forge qu'aucun agent n'atteint, qui tient les branches protégées (`forge` ou `by_hand`), le `permission_mode`, les branches protégées — en proposant ce que le dépôt dit déjà : les stacks que ses manifestes déclarent (`Cargo.toml` ; `pyproject.toml`, `requirements.txt`, `setup.py` ; un `package.json` qui dépend de `next`), sur deux niveaux, hors dépendances et code vendu, une stack couvrant ses sous-répertoires ; l'hôte de son `origin` ; celles de `main`, `master`, `dev`, `develop` qu'il porte. Détecter n'est que proposer : `nunki` lit des manifestes, il n'en écrit pas (1, pas un générateur). Chaque question a son drapeau (`--stack`, `--forge`, `--forge-protection`, `--permission-mode`, `--protected-branch`), qui y répond d'avance ; `--yes` prend toutes les propositions. Rien n'est écrit avant la confirmation, et une réponse illisible est redemandée, trois fois au plus. Hors terminal et sans `--yes`, rien n'est détecté ni demandé : seuls les drapeaux comptent. `nunki init --refresh` remplace les fichiers de fragment qu'un nunki plus ancien a écrits et que personne n'a touchés (« les fragments suivent nunki », plus bas). Une fois `nunki.yaml` écrit, plus rien n'est demandé — il n'est jamais réécrit — mais une stack que les manifestes déclarent et que le fichier ne déclare pas est signalée. |
 | `nunki slot add/reset/rebuild/rm` | un slot = un clone local sans liens durs, un jeu de volumes nommés, et **trois profils de conteneur successifs** (voir « slots et branches » ci-dessous). Les missions s'y succèdent. |
 | `nunki mission new/start/reframe/status/say/watch/pause/resume/stop/kill/end/accept/iterate/fetch/archive` | le cycle d'une mission, du cadrage au rapatriement des commits ; `say` dépose une consigne pour le **run suivant**, `watch` rend deux états (tourne, fini) plus un troisième que l'humain provoque (gelé), `stop` termine le run proprement (4.3), **`end` déclare la mission abandonnée** |
-| `nunki exec <slot> <cmd>` | joue une commande dans le conteneur du slot — c'est ainsi que le HQ **rejoue une preuve** sans avoir la stack sur l'hôte. Par défaut sur la **copie git propre de `HEAD`** que la porte 7 utilise, pas sur l'arbre que l'agent a habité : un `Makefile`, un `pytest.ini` ou un alias `cargo` posé par l'agent y tromperait la preuve. Jamais pendant un run sur l'arbre de travail. Un slot dont les conteneurs sont arrêtés est d'abord relevé avec le profil que le dernier lancement a écrit — sans quoi chaque porte jouée dans la copie reste injouée, et le run suivant, qui n'est lancé qu'une fois ces portes jouées, ne part jamais |
+| `nunki exec <slot> <cmd>` | joue une commande dans le **conteneur de preuve** du slot — c'est ainsi que le HQ **rejoue une preuve** sans avoir la stack sur l'hôte. Par défaut sur la **copie git propre de `HEAD`** que la porte 7 utilise, pas sur l'arbre que l'agent a habité : un `Makefile`, un `pytest.ini` ou un alias `cargo` posé par l'agent y tromperait la preuve. Jamais pendant un run sur l'arbre de travail. Un slot dont les conteneurs sont arrêtés est d'abord relevé avec le profil que le dernier lancement a écrit — sans quoi chaque porte jouée dans la copie reste injouée, et le run suivant, qui n'est lancé qu'une fois ces portes jouées, ne part jamais. Le conteneur de l'agent est d'abord arrêté et retiré, et un run en cours avec lui (4.1). Avec `--tree`, sur l'arbre de travail, elle joue dans le conteneur de l'agent, relevé au besoin. Après une campagne hors mission, la copie est refusée jusqu'au lancement suivant d'une mission dans le slot |
 | `nunki verify <mission>` | les portes de vérification sur la mission du codeur, puis enchaîne la mission d'intégration, puis la mission de sécurité, chacune avec ses portes ; à la première rouge, applique les règles d'itération (4.5) ; à la fin, rend la main à l'humain pour la validation du push. **Reprenable** : son état est persisté à chaque transition, et le relancer reprend au même point |
 | `nunki mutants run --slot <slot>`, `nunki mutants status` | une campagne hors mission, sur la base telle que le dépôt de l'humain l'a, dans un slot qu'aucune mission ne tient : sur les fichiers changés depuis la dernière terminée, chacun en entier, sur tout le code avec `--whole`, ou sur les survivants de la dette par leur nom avec `--owed` ; `status` la relit dans la dette du projet et ne lance jamais rien (4.4, porte 7) |
 | `nunki mission new <mission> --branch <branche> --harden` | cadre une mission de durcissement : les tests qui tuent la dette du projet, au niveau `standard`, ses survivants figés dans l'en-tête, autant que le budget de sa campagne en mesure (4.4, porte 7) |
@@ -1694,7 +1715,7 @@ l'humain les tape lui-même.
 
 | verbe | ce qu'il fait | ce que l'agent en voit |
 |---|---|---|
-| `nunki mission pause` / `resume` | **gèle** le conteneur de l'agent, tel quel, au milieu de ce qu'il fait ; `resume` le dégèle exactement là | rien : le processus est suspendu par le moteur de conteneurs, aucun état n'est perdu ; un appel réseau en cours vers l'API du modèle peut expirer pendant un long gel, et le harnais le rejoue |
+| `nunki mission pause` / `resume` | **gèle** les conteneurs du slot — l'agent, sa preuve et le pare-feu qu'ils partagent —, tels quels, au milieu de ce qu'ils font ; `resume` les dégèle exactement là. Une campagne gelée est relue en vol, jamais en retard ; dégelée, son délai compte le temps gelé | rien : le processus est suspendu par le moteur de conteneurs, aucun état n'est perdu ; un appel réseau en cours vers l'API du modèle peut expirer pendant un long gel, et le harnais le rejoue |
 | `nunki mission stop --because <pourquoi>` | **arrêt propre** : `nunki` ne relancera aucun run ; le run en cours finit son lot, ou s'interrompt tout de suite avec `--now` par le signal qui termine le tour proprement, pour que l'agent écrive son état de reprise — l'ancien fichier `STOP` | sans `--now`, il finit son lot ; avec, son tour est interrompu proprement |
 | `nunki mission kill` | **frein d'urgence** : le conteneur est tué immédiatement, rien n'est attendu — l'ancien `AGENT_STOP` | rien, il n'existe plus |
 
@@ -2091,8 +2112,8 @@ dernier lot. La première rouge arrête tout.
 
    **Une campagne en vol possède la copie propre de `HEAD`.** Elle y tourne
    `--in-place`, et toute porte qui travaille dans cette copie y arrive par
-   `exec::run(On::Proof)`, qui la rafraîchit d'abord — `git reset --hard`,
-   `git clean`. Jouées ensemble, elles se détruisent dans les deux sens : la
+   `exec::run(On::Proof)`, qui la remet d'abord à son commit (4.1). Jouées
+   ensemble, elles se détruisent dans les deux sens : la
    porte juge un mutant, et le rafraîchissement arrache l'arbre sous la
    campagne.
 
@@ -2386,10 +2407,13 @@ dernier lot. La première rouge arrête tout.
    particularités, écrites parce qu'elles ne sont pas évidentes : elle tourne
    **dans le conteneur du slot**, lancée par `nunki exec` comme une commande
    déterministe déclarée par le fragment de stack, sans session d'agent ; sur
-   une **copie git de l'arbre** à l'intérieur du conteneur, jamais sur l'arbre
-   de travail, parce que les outils de mutation réécrivent les sources et
-   qu'un plantage laisserait un mutant dans le code — et cette copie a **son
-   propre cache de build**, chauffé une fois par slot et conservé : pour Rust,
+   une **copie git du commit**, dans le conteneur de preuve, jamais sur
+   l'arbre de travail, parce que les outils de mutation réécrivent les
+   sources et qu'un plantage laisserait un mutant dans le code — et cette
+   copie a **son propre cache de build**, que seul le conteneur de preuve
+   monte, chauffé une fois par mission et conservé pour elle : le code d'une
+   mission, un `build.rs` ou un test, peut y laisser ce qu'il veut, et la
+   mission suivante ne le relit pas : pour Rust,
    `cargo-mutants` ne réutilise le cache qu'en place (`--in-place`), donc en
    place sur la copie, jamais sur l'arbre du codeur ; sans cela chaque
    campagne recompile à froid, et la section 7 le compte. Chaque mutant y
@@ -2648,9 +2672,13 @@ dernier lot. La première rouge arrête tout.
    ceux qu'un test tue.
 
    Elle tourne sur la base telle que le dépôt de l'humain l'a — le commit
-   que l'hôte enregistre, jamais une ref du slot —, dans la copie propre
-   d'un slot qu'aucune mission ne tient, remise à ce commit sans que le
-   checkout du slot bouge. Un slot qu'une mission tient est refusé, en la
+   que l'hôte enregistre, jamais une ref du slot —, de bout en bout, dans
+   un slot qu'aucune mission ne tient, sans que le checkout du slot bouge.
+   Elle a sa copie et ses caches à elle, où seul le code de la base a
+   tourné : son conteneur de preuve ne monte que le miroir du slot et le
+   script de campagne de chaque stack, en lecture seule, aucun dossier de
+   mission. Une source absente refuse le lancement. Un slot qu'une mission
+   tient est refusé, en la
    nommant ; un slot où aucune mission n'a jamais tourné aussi, faute de
    conteneur. Pas de budget, donc pas d'échantillon : c'est ici que le tout
    se mesure, sous un délai qui n'arrête qu'une campagne bloquée
@@ -3013,10 +3041,10 @@ dernier lot. La première rouge arrête tout.
    `iterate --because` ou `mutants --again` la reprennent.
 
    Un changement de profil arrête la campagne en vol de la même façon, mais
-   un reste n'y fait pas échouer la bascule. Le conteneur de l'agent est
-   retiré juste après, et tout ce qu'il tient part avec lui. Le dossier de
-   la campagne n'est oublié qu'une fois ce conteneur retiré, jamais avant ;
-   si le retrait échoue, il reste.
+   un reste n'y fait pas échouer la bascule. Les conteneurs de l'agent et
+   de la preuve sont retirés juste après, et tout ce qu'ils tiennent part
+   avec eux. Le dossier de la campagne n'est oublié qu'une fois ces
+   conteneurs retirés, jamais avant ; si le retrait échoue, il reste.
 
    Une campagne déjà finie est relue et
    son résultat gardé ; une campagne gelée est refusée, parce que le signal
