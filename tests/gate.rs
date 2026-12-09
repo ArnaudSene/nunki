@@ -1095,11 +1095,10 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
     // HEAD is made with git inside the container. What is being proved here
     // is which script runs, not what a stack image carries.
     //
-    // And the same `safe.directory` as there, for the same reason: this
-    // fixture runs as root because `apk` needs to, so on Linux git refuses
-    // the mounted tree — "detected dubious ownership", measured on the
-    // ubuntu runner — while macOS's file sharing hides the mismatch. A real profile runs as
-    // the host's uid and never asks.
+    // And the proof run as the host's uid, as a real profile runs it: as
+    // root, the fetch from the host-owned mirror is refused
+    // (`common::proof_fixture` says why).
+    let (proof_image, proof_user) = common::proof_fixture();
     let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
     // The mirror exists before anything mounts it, as it does for every
     // slot nunki makes: the proof container fetches the copy from it.
@@ -1138,19 +1137,13 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
                  \x20     - {tree}:{tree_at}\n\
                  \x20   command: [\"sleep\", \"600\"]\n\
                  \x20 proof:\n\
-                 \x20   image: alpine:3.20\n\
+                 \x20   image: {proof_image}\n\
+                 \x20   user: '{proof_user}'\n\
                  \x20   volumes:\n\
                  \x20     - {volume}:{proof}\n\
                  \x20     - {mirror}:{mirror_at}:ro\n\
                  {mount}\
-                 \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-                 git config --global --add safe.directory '*' && sleep 600\"]\n\
-                 \x20   healthcheck:\n\
-                 \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-                 \x20     interval: 1s\n\
-                 \x20     timeout: 2s\n\
-                 \x20     retries: 60\n\
-                 \x20     start_period: 1s\n\
+                 \x20   command: [\"sleep\", \"600\"]\n\
                  volumes:\n\
                  \x20 {volume}:\n",
                 tree = tree.display(),

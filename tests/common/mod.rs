@@ -229,3 +229,46 @@ where
         }
     })
 }
+
+/// The image a live fixture's proof container runs, and the `user:` it
+/// runs as: alpine with git, its mount points owned by the host's uid, run
+/// as that uid — as a real stack image owns its mount points, and as a
+/// real profile runs the proof (`compose::generate` writes `user:` from
+/// the host's ids).
+///
+/// Never as root. The mirror a proof fetches from belongs to the host's
+/// user, and git refuses a repository another uid owns. The refresh's own
+/// `-c safe.directory` covers git's reads of the mirror, not the fetch: git
+/// does not hand command-line configuration to the `upload-pack` it spawns
+/// for a local fetch. And the refresh reads no global configuration
+/// (`GIT_CONFIG_GLOBAL=/dev/null`). As root, the fetch failed on "dubious
+/// ownership" (measured by the HQ on a native Linux engine; macOS file
+/// sharing hides the mismatch). Built once per uid; later builds come from
+/// the engine's cache.
+#[allow(dead_code)]
+pub fn proof_fixture() -> (String, String) {
+    let (uid, gid) = nunki::image::host_ids();
+    let tag = format!("nunki/proof-fixture:{uid}-{gid}");
+    let context = tempfile::tempdir().unwrap();
+    std::fs::write(
+        context.path().join("Dockerfile"),
+        format!(
+            "FROM alpine:3.20\n\
+             RUN apk add --no-cache git\n\
+             RUN mkdir -p /work/proof /work/stack /nunki /run/nunki \
+             && chown -R {uid}:{gid} /work /nunki\n"
+        ),
+    )
+    .unwrap();
+    let out = std::process::Command::new("docker")
+        .args(["build", "-q", "-t", &tag])
+        .arg(context.path())
+        .output()
+        .expect("docker is on the path");
+    assert!(
+        out.status.success(),
+        "building {tag} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (tag, format!("{uid}:{gid}"))
+}
