@@ -21,6 +21,8 @@ use nunki::exec::{self, On};
 use nunki::project::{Config, Project};
 use nunki::slot::Slot;
 
+mod common;
+
 fn git(at: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -396,10 +398,7 @@ fn several(scripts: &[(&str, &str, &str)]) -> Several {
     for (stack, name, body) in scripts {
         let dir = project.fragment(stack);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join(name);
-        std::fs::write(&file, body).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_program(dir.join(name), body);
     }
     let run = w.proof.with_file_name("run");
     let engine = std::sync::Arc::new(LocalEngine::new(&[
@@ -504,11 +503,10 @@ fn every_stack_plays_its_battery_in_its_own_directory() {
     }
 
     // Green on both is green.
-    std::fs::write(
+    common::write_program(
         s.project.fragment("next").join("prepush.sh"),
         "#!/bin/sh\n[ -f package.json ] || exit 9\nexit 0\n",
-    )
-    .unwrap();
+    );
     assert_eq!(battery_of(&s), nunki::gate::Decision::Passed);
 }
 
@@ -591,11 +589,10 @@ fn a_campaign_over_several_stacks_speaks_for_the_project() {
     );
 
     // One stack that did not finish, and the campaign measured nothing.
-    std::fs::write(
+    common::write_program(
         s.project.fragment("next").join("mutation.sh"),
         "#!/bin/sh\nexit 1\n",
-    )
-    .unwrap();
+    );
     let out = play(&s);
     assert!(!out.stdout.contains("\"campaign\""), "{}", out.stdout);
 }
@@ -642,11 +639,10 @@ fn a_campaign_over_several_stacks_counts_each_file_only_when_every_stack_does() 
     assert_eq!(nunki::mutants::tried(&out.stdout), Some(5));
 
     // The next stack counts its total, and no file.
-    std::fs::write(
+    common::write_program(
         s.project.fragment("next").join("mutation.sh"),
         "#!/bin/sh\nprintf '%s\\n' '{\"campaign\":\"done\",\"tried\":2,\"found\":2}'\n",
-    )
-    .unwrap();
+    );
     let out = play(&s);
     assert!(nunki::mutants::completed(&out.stdout), "{}", out.stdout);
     assert_eq!(nunki::mutants::tried(&out.stdout), Some(5));
@@ -714,9 +710,7 @@ fn volet() -> Volet {
     let fragment = project.fragment("rust");
     std::fs::create_dir_all(&fragment).unwrap();
     let script = fragment.join(nunki::mutants::SCRIPT);
-    std::fs::write(&script, STAND_IN).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_program(&script, STAND_IN);
     let run = w.proof.with_file_name("run");
     let engine = std::sync::Arc::new(LocalEngine::new(&[
         (nunki::exec::PROOF_AT, w.proof.as_path()),
@@ -865,14 +859,13 @@ fn a_campaign_is_untimed_while_it_runs_and_timed_once_read_back() {
 fn a_launched_campaign_is_handed_its_budget_its_pace_and_its_chains_fraction() {
     let v = volet();
     let script = v.project.fragment("rust").join(nunki::mutants::SCRIPT);
-    std::fs::write(
+    common::write_program(
         &script,
         "#!/bin/sh\n# nunki-tool-version: echo stand-in 1.0\n\
          env | grep '^NUNKI_MUTATION_' | sort > nunki-sizing.tmp\n\
          mv nunki-sizing.tmp nunki-sizing.txt\n\
          printf '%s\\n' '{\"campaign\":\"done\",\"tried\":0,\"found\":0}'\n",
-    )
-    .unwrap();
+    );
     std::fs::write(
         v.project.hq_root.join(nunki::mutants::PACE_FILE),
         "{\"seconds\":47,\"tried\":40,\"date\":\"2026-10-15T10:00:00Z\"}\n",
@@ -966,7 +959,7 @@ fn a_recheck_hands_the_unchanged_files_survivors_by_name_or_their_files() {
         } else {
             format!("{}\n", nunki::mutants::BY_NAME_MARK)
         };
-        std::fs::write(
+        common::write_program(
             v.project.fragment("rust").join(nunki::mutants::SCRIPT),
             format!(
                 "#!/bin/sh\n# nunki-tool-version: echo stand-in 1.0\n{marks}\
@@ -976,8 +969,7 @@ fn a_recheck_hands_the_unchanged_files_survivors_by_name_or_their_files() {
                  mv nunki-recheck.tmp nunki-recheck.txt\n\
                  printf '%s\\n' '{{\"campaign\":\"done\",\"tried\":0,\"found\":0}}'\n"
             ),
-        )
-        .unwrap();
+        );
         v.first_campaign_ran_with(v.tooling_now());
         let survivor = nunki::mutants::Survivor {
             id: "src/kept.rs:2:5: replace kept -> u8 with 0".into(),
@@ -1063,11 +1055,10 @@ fn a_recheck_hands_the_unchanged_files_survivors_by_name_or_their_files() {
 fn a_campaign_after_its_script_changed_is_launched_full() {
     let v = volet();
     v.first_campaign_ran_with(v.tooling_now());
-    std::fs::write(
+    common::write_program(
         v.project.fragment("rust").join(nunki::mutants::SCRIPT),
         format!("{STAND_IN}# edited since\n"),
-    )
-    .unwrap();
+    );
 
     v.launch(nunki::mission::Rigor::Standard);
     match v.launched_as().scope {
@@ -1511,8 +1502,6 @@ impl Drop for Reaper {
 /// 100 ms — the shape of `mutation.sh`, `cargo-mutants` and a test binary.
 #[cfg(target_os = "linux")]
 fn stand_in(at: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     std::fs::create_dir_all(at).unwrap();
     let scripts = [
         (
@@ -1529,9 +1518,7 @@ fn stand_in(at: &Path, body: &str) -> PathBuf {
         ),
     ];
     for (name, text) in scripts {
-        let file = at.join(name);
-        std::fs::write(&file, text).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_program(at.join(name), text);
     }
     at.join("campaign.sh")
 }
@@ -1789,15 +1776,14 @@ fn a_campaign_outside_missions_runs_on_the_recorded_base_and_lands_in_the_debt()
     // The human's repository: the one `record_base` cloned the slot's from.
     project.root = v.w.slot.tree.with_file_name("tree-project.git");
     let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
-    std::fs::write(
+    common::write_program(
         &script,
         "#!/bin/sh\n\
          { env | grep '^NUNKI_BASE=' ; printf 'arg %s\\n' \"$@\"; printf 'head %s\\n' \"$(git rev-parse HEAD)\"; } > nunki-off.tmp\n\
          mv nunki-off.tmp nunki-off.txt\n\
          printf '%s\\n' '{\"id\":\"a\",\"file\":\"src/lib.rs\",\"line\":2,\"description\":\"replace > with >=\"}'\n\
          printf '%s\\n' '{\"campaign\":\"done\",\"tried\":3,\"found\":3,\"missed\":1}'\n",
-    )
-    .unwrap();
+    );
     let dev = git(&project.root, &["rev-parse", "dev"]);
     let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
     assert_ne!(dev, slot_head, "the slot's own branch is ahead of the base");
@@ -1989,7 +1975,7 @@ fn a_hardening_missions_campaign_is_handed_its_survivors_by_name() {
              printf '%s\\n' '{{\"campaign\":\"done\",\"tried\":0,\"found\":0}}'\n"
         )
     };
-    std::fs::write(&script, recording(nunki::mutants::BY_NAME_MARK)).unwrap();
+    common::write_program(&script, recording(nunki::mutants::BY_NAME_MARK));
     v.first_campaign_ran_with(v.tooling_now());
     let hardening = [nunki::mission::Hardened {
         id: "src/lib.rs:2:7: replace > with == in keep".into(),
@@ -2047,7 +2033,7 @@ fn a_hardening_missions_campaign_is_handed_its_survivors_by_name() {
     );
     nunki::mutants::forget_running(&v.project.hq_root, &v.w.slot.name).unwrap();
 
-    std::fs::write(&script, recording("")).unwrap();
+    common::write_program(&script, recording(""));
     let err = launch().unwrap_err();
     assert!(
         err.to_string()
@@ -2068,7 +2054,7 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
     let mut project = v.project.clone();
     project.root = v.w.slot.tree.with_file_name("tree-project.git");
     let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
-    std::fs::write(
+    common::write_program(
         &script,
         format!(
             "#!/bin/sh\n{}\n\
@@ -2079,8 +2065,7 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
              printf '%s\\n' '{{\"campaign\":\"done\",\"tried\":2,\"found\":2}}'\n",
             nunki::mutants::BY_NAME_MARK
         ),
-    )
-    .unwrap();
+    );
     let dev = git(&project.root, &["rev-parse", "dev"]);
     let said = || {
         let at = v.w.proof.join("nunki-owed.txt");
@@ -2225,12 +2210,10 @@ fn held(copy: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 /// An executable script at `at` that leaves `marker` behind when it runs.
 fn planted_script(at: &Path, marker: &Path) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-    std::fs::write(
+    common::write_program(
         at,
         format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
 }
 
 /// What code a proof runs can plant in the copy's `.git` between two
@@ -2661,7 +2644,7 @@ fn a_campaign_outside_missions_stopped_at_its_deadline_is_put_back_to_the_base()
     let mut project = v.project.clone();
     project.root = v.w.slot.tree.with_file_name("tree-project.git");
     let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
-    std::fs::write(&script, "#!/bin/sh\nsleep 60\n").unwrap();
+    common::write_program(&script, "#!/bin/sh\nsleep 60\n");
     let dev = git(&project.root, &["rev-parse", "dev"]);
     let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
     assert_ne!(dev, slot_head);

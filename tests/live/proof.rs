@@ -81,10 +81,10 @@ fn git(at: &Path, args: &[&str]) -> String {
 
 fn write(path: &Path, body: &str, executable: bool) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
     if executable {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_program(path, body);
+    } else {
+        std::fs::write(path, body).unwrap();
     }
 }
 

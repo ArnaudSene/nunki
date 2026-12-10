@@ -97,18 +97,8 @@ fn slot(dir: &Path) -> Slot {
 fn write_script(tree: &Path, at: &str) {
     let path = tree.join(at);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "#!/bin/sh\nexec sleep infinity\n").unwrap();
-    executable(&path);
+    common::write_program(&path, "#!/bin/sh\nexec sleep infinity\n");
 }
-
-#[cfg(unix)]
-fn executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-#[cfg(not(unix))]
-fn executable(_path: &Path) {}
 
 /// The stack's own launch script, where it lives: in the project's home.
 fn stack_script(project: &Project) {
@@ -412,18 +402,14 @@ fn live_the_services_survive_a_switch_and_the_application_starts_in_the_profile(
     let mut slot = slot(dir.path());
     slot.name = slot_name.to_string();
     // Two launch scripts, identical but for the one line under measurement.
-    std::fs::write(
+    common::write_program(
         slot.tree.join("run.sh"),
         "#!/bin/sh\nset -eu\necho \"$1\" > /work/tree/app.marker\nsleep 600\n",
-    )
-    .unwrap();
-    executable(&slot.tree.join("run.sh"));
-    std::fs::write(
+    );
+    common::write_program(
         slot.tree.join("run-exec.sh"),
         "#!/bin/sh\nset -eu\nexec sleep 600\n",
-    )
-    .unwrap();
-    executable(&slot.tree.join("run-exec.sh"));
+    );
 
     let mission_dir = dir.path().join("mission");
     std::fs::create_dir_all(&mission_dir).unwrap();

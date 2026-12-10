@@ -309,12 +309,10 @@ fn the_monitor_wakes_every_minute_during_a_run_and_at_the_deadline_otherwise() {
 /// A stand-in for the `nunki` binary: named `nunki`, it sleeps, and its command
 /// line carries what `ensure` gave it.
 fn fake_nunki(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let nunki = bin.join("nunki");
-    std::fs::write(&nunki, "#!/bin/sh\nsleep 30\n").unwrap();
-    std::fs::set_permissions(&nunki, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_program(&nunki, "#!/bin/sh\nsleep 30\n");
     nunki
 }
 
@@ -415,7 +413,6 @@ fn only_the_nunki_binary_starts_a_monitor() {
 /// monitor it finds is the stand-in above, so nothing is forked.
 #[test]
 fn a_verb_that_finds_the_monitor_watching_names_mission_wait() {
-    use std::os::unix::fs::PermissionsExt;
     for (tool, probe) in [("ps", ["-o", "pid="]), ("kill", ["-l", "1"])] {
         if std::process::Command::new(tool)
             .args(probe)
@@ -441,8 +438,7 @@ fn a_verb_that_finds_the_monitor_watching_names_mission_wait() {
     let engine_bin = dir.path().join("engine-bin");
     std::fs::create_dir_all(&engine_bin).unwrap();
     let docker = engine_bin.join("docker");
-    std::fs::write(&docker, "#!/bin/sh\necho 'true false 0'\n").unwrap();
-    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_program(&docker, "#!/bin/sh\necho 'true false 0'\n");
     let path = format!(
         "{}:{}",
         engine_bin.display(),

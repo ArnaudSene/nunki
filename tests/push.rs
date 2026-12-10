@@ -4188,17 +4188,14 @@ const OWNER_SECRET: &str = "owner-secret";
 
 impl Owner {
     fn on(world: &World) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let called = dir.path().join("called");
         let script = |name: &str, body: &str| {
             let at = dir.path().join(name);
-            std::fs::write(
+            common::write_program(
                 &at,
                 format!("#!/bin/sh\necho {name} >> {}\n{body}", called.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             at
         };
         let helper = |name: &str| {
@@ -4412,7 +4409,6 @@ fn an_ssh_remote_is_pushed_over_https_and_no_ssh_command_runs() {
 /// prints, nor in any file of the checkout's `.git`.
 #[test]
 fn the_token_is_never_on_a_command_line_in_the_output_or_in_a_file() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new(with_wiring(), Security::Agent);
     world.ready();
     let dir = tempfile::tempdir().unwrap();
@@ -4422,16 +4418,14 @@ fn the_token_is_never_on_a_command_line_in_the_output_or_in_a_file() {
         .expect("git on the PATH");
     let log = dir.path().join("args");
     let wrapper = dir.path().join("git");
-    std::fs::write(
+    common::write_program(
         &wrapper,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> {}; done\nexec {} \"$@\"\n",
             log.display(),
             real.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(dir.path().to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

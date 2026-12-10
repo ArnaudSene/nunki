@@ -5,6 +5,8 @@ use std::path::Path;
 
 use nunki::init::{Action, InitError, KNOWN_STACKS, init};
 
+mod common;
+
 fn created(actions: &[Action], name: &str) -> bool {
     actions
         .iter()
@@ -992,16 +994,10 @@ fn a_campaign_that_could_not_run_does_not_report_the_last_ones_survivors() {
     // no output directory, no answer, a non-zero status.
     let stubs = root.join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
-    std::fs::write(
+    common::write_program(
         stubs.join("cargo"),
         "#!/bin/sh\necho 'error: expected `!`' >&2\nexit 1\n",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(stubs.join("cargo"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-    }
+    );
 
     // What the campaign before it left, at the path a replay of the same
     // fingerprint comes back to.
@@ -1325,23 +1321,14 @@ fn a_ruling_is_matched_on_the_whole_id_and_not_on_a_prefix_of_it() {
     // One leak, on the branch's commit, at line 1.
     let stubs = root.join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
-    std::fs::write(
+    common::write_program(
         stubs.join("trufflehog"),
         format!(
             "#!/bin/sh\nprintf '%s\\n' '{{\"SourceMetadata\":{{\"Data\":{{\"Git\":\
              {{\"commit\":\"{head}\",\"file\":\"src/leak.rs\",\"line\":1}}}}}},\
              \"DetectorName\":\"Postgres\"}}'\n"
         ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            stubs.join("trufflehog"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    );
 
     // Two rulings: the one that applies, and one whose id it is a prefix of.
     let secrets = root.join("SECRETS.txt");
@@ -2186,20 +2173,14 @@ fn the_campaign_deselects_the_system_tests() {
     let bin = root.parent().unwrap().join("stub-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let seen = root.parent().unwrap().join("pytest-addopts.txt");
-    std::fs::write(
+    common::write_program(
         bin.join("uv"),
         format!(
             "#!/bin/sh\nenv >> {}\necho '---' >> {}\nexit 0\n",
             seen.display(),
             seen.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("uv"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
 
     let path = format!(
         "{}:{}",
@@ -2280,16 +2261,10 @@ fn a_campaign_that_fails_leaves_no_copy_of_the_tree_behind() {
     // a campaign fails: non-zero, after writing nothing the script can read.
     let bin = root.parent().unwrap().join("stub-bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(
+    common::write_program(
         bin.join("uv"),
         "#!/bin/sh\nmkdir -p mutants\necho copied > mutants/whatever.py\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("uv"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
 
     let cwd = root.parent().unwrap();
     let path = format!(
@@ -3140,11 +3115,9 @@ fn python_uv(body: &str) -> String {
 
 #[cfg(unix)]
 fn stubs(at: &Path, scripts: &[(&str, &str)]) -> String {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(at).unwrap();
     for (name, body) in scripts.iter().chain(&[("mutants-out", MUTANTS_OUT)]) {
-        std::fs::write(at.join(name), body).unwrap();
-        std::fs::set_permissions(at.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_program(at.join(name), body);
     }
     let mutation = at.join("pylib/mutmut/mutation");
     std::fs::create_dir_all(&mutation).unwrap();
@@ -8185,7 +8158,6 @@ struct Played {
 /// stays under `root`, `mktemp` included.
 #[cfg(unix)]
 fn play_tar_step(root: &Path, step: &str, tarball: &Path, node: &str, loads: bool) -> Played {
-    use std::os::unix::fs::PermissionsExt;
     let stubs = root.join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
     let calls = root.join("curl.calls");
@@ -8222,8 +8194,7 @@ fn play_tar_step(root: &Path, step: &str, tarball: &Path, node: &str, loads: boo
     }
     for (name, body) in scripts {
         let path = stubs.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_program(&path, body);
     }
     let joined = step
         .lines()
