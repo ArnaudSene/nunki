@@ -120,12 +120,14 @@ enum Command {
         /// The mission to verify.
         mission: String,
     },
-    /// Run a command in a slot's container — how the HQ replays a proof
-    /// without having the stack on this machine (SPEC 4.2).
+    /// Run a command in a slot's proof container, on the clean copy of
+    /// `HEAD` — how the HQ replays a proof without having the stack on this
+    /// machine (SPEC 4.2).
     Exec {
         /// The slot whose container runs it.
         slot: String,
-        /// Run on the working tree instead of the clean copy of `HEAD`.
+        /// Run on the working tree, in the agent's container, instead of
+        /// the clean copy of `HEAD`.
         ///
         /// Dangerous, and not the default for a reason: a proof replayed in
         /// the tree an agent has been living in proves what that tree does,

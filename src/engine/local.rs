@@ -80,6 +80,28 @@ impl LocalEngine {
         text
     }
 
+    /// The container path of the first mount `text` names that `service`'s
+    /// container does not have, if any, as a generated profile mounts them:
+    /// the clean copy of `HEAD` and the slot's mirror are the proof
+    /// container's alone ([`crate::compose::PROOF_SERVICE`]), and the slot's
+    /// tree is every container's but the proof's. Every other path stands
+    /// for a mount every container of the slot has.
+    fn unmounted_in(&self, service: &str, text: &str) -> Option<String> {
+        let proof = service == crate::compose::PROOF_SERVICE;
+        self.mounts
+            .iter()
+            .map(|(at, _)| at)
+            .find(|at| {
+                let at_path = Path::new(at.as_str());
+                let proofs = at_path.starts_with(crate::exec::PROOF_AT)
+                    || at_path.starts_with(crate::exec::MIRROR_AT);
+                let tree = at_path.starts_with(crate::run::TREE_AT);
+                let mounted = if proof { !tree } else { !proofs };
+                !mounted && text.contains(at.as_str())
+            })
+            .cloned()
+    }
+
     /// What this engine has been asked to start and not yet ended.
     pub fn running(&self) -> Vec<u32> {
         self.spawned
@@ -137,6 +159,19 @@ fn unsupported(verb: &str) -> EngineError {
     }
 }
 
+fn unmounted(service: &str, at: &str) -> EngineError {
+    EngineError::Command {
+        verb: "local",
+        status: "unmounted".to_string(),
+        stderr: format!(
+            "the {service} container does not mount {at}: the clean copy of HEAD and the \
+             slot's mirror are the proof container's alone, and the tree is not the \
+             proof's (SPEC 4.2)"
+        ),
+        at: String::new(),
+    }
+}
+
 impl Engine for LocalEngine {
     fn name(&self) -> &'static str {
         "local"
@@ -176,9 +211,16 @@ impl Engine for LocalEngine {
     /// The switch a profile change performs, and it really ends what is
     /// running: a detached campaign dies with the container it lives in, and
     /// a double where it survived would prove the opposite of the truth.
-    fn stop(&self, _file: &Path, _project: &str, _services: &[&str]) -> Result<(), EngineError> {
-        self.end_everything();
-        *self.up.lock().unwrap() = false;
+    ///
+    /// Every process this engine starts is the proof container's — a
+    /// campaign, a refresh — so a stop that does not name the proof
+    /// container ends none of them: stopping the agent's, as every proof
+    /// does first ([`crate::exec`]), leaves a campaign in flight running.
+    fn stop(&self, _file: &Path, _project: &str, services: &[&str]) -> Result<(), EngineError> {
+        if services.contains(&crate::compose::PROOF_SERVICE) {
+            self.end_everything();
+            *self.up.lock().unwrap() = false;
+        }
         Ok(())
     }
 
@@ -188,13 +230,20 @@ impl Engine for LocalEngine {
         Ok(())
     }
 
+    /// Refused when it names a mount `service`'s container does not have:
+    /// in a real agent's container, `/work/proof` is the image's empty
+    /// directory, and a command run there would work on nothing a proof
+    /// reads — and answer as if it had.
     fn exec(
         &self,
         _file: &Path,
         _project: &str,
-        _service: &str,
+        service: &str,
         argv: &[String],
     ) -> Result<ExecOutput, EngineError> {
+        if let Some(at) = self.unmounted_in(service, &argv.join(" ")) {
+            return Err(unmounted(service, &at));
+        }
         let Some((program, args)) = argv.split_first() else {
             return Err(unsupported("an exec with no command"));
         };
@@ -273,14 +322,26 @@ impl Engine for LocalEngine {
         Err(unsupported("volume ls"))
     }
 
+    /// A command naming a mount `service`'s container does not have is
+    /// given one that cannot start, named after why: the spawn fails, as
+    /// [`LocalEngine::exec`] refuses.
     fn detached_command(
         &self,
         _file: &Path,
         _project: &str,
-        _service: &str,
+        service: &str,
         options: &[String],
         argv: &[String],
     ) -> CommandSpec {
+        let named = options.iter().chain(argv).cloned().collect::<Vec<_>>();
+        if let Some(at) = self.unmounted_in(service, &named.join(" ")) {
+            return CommandSpec {
+                program: format!("/nonexistent/{service}-does-not-mount{at}"),
+                args: Vec::new(),
+                cwd: PathBuf::from("."),
+                env: BTreeMap::new(),
+            };
+        }
         // `options` are the engine's own — `-w <dir>`, `-e K=V` — and the
         // host has no such flags, so they are read here and turned into what
         // a `Command` takes.

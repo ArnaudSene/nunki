@@ -567,6 +567,7 @@ fn write_profile(dir: &Path, slot: &str, role: nunki::harness::Role, name: &str)
             .unwrap(),
         )),
         prober: None,
+        proof: None,
         start: None,
     };
 
@@ -825,7 +826,7 @@ fn live_a_frozen_container_is_not_a_running_one() {
     );
 
     docker
-        .pause(&file, &project, &nunki::run::SERVICES)
+        .pause(&file, &project, &nunki::run::services_in(&file))
         .unwrap();
     assert_eq!(
         docker.liveness(&project, &agent).unwrap(),
@@ -852,7 +853,7 @@ fn live_a_frozen_container_is_not_a_running_one() {
     );
 
     docker
-        .unpause(&file, &project, &nunki::run::SERVICES)
+        .unpause(&file, &project, &nunki::run::services_in(&file))
         .unwrap();
     assert_eq!(
         docker.liveness(&project, &agent).unwrap(),
@@ -868,7 +869,9 @@ fn live_a_frozen_container_is_not_a_running_one() {
     );
 
     // The emergency brake: killed, not asked. `docker kill` leaves 137.
-    docker.kill(&file, &project, &nunki::run::SERVICES).unwrap();
+    docker
+        .kill(&file, &project, &nunki::run::services_in(&file))
+        .unwrap();
     assert!(
         matches!(
             docker.liveness(&project, &agent).unwrap(),

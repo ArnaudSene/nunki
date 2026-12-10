@@ -332,10 +332,11 @@ fn a_mission_that_cannot_authenticate_does_not_start() {
 
 /// A run's profile carries the clean copy of `HEAD` that `nunki exec` replays
 /// proofs on, and its build cache with it — warmed once per slot and kept
-/// (SPEC 4.2, and gate 7 of 4.4). Without it there is nowhere to put the
-/// copy, and every proof would run in the tree the agent has been living in.
+/// (SPEC 4.2, and gate 7 of 4.4) — **in its proof container, and in no
+/// agent's**, whatever the role. An agent that mounted it could write into
+/// the copy, and the next gate would replay a proof on what it left there.
 #[test]
-fn a_run_profile_carries_the_clean_copy_of_head() {
+fn a_run_profile_carries_the_clean_copy_of_head_in_its_proof_container_alone() {
     let dir = tempfile::tempdir().unwrap();
     let project = project(dir.path());
     let slot = nunki::slot::Slot {
@@ -348,59 +349,55 @@ fn a_run_profile_carries_the_clean_copy_of_head() {
         prober: "img/probe".into(),
     };
     let paths = nunki::mission::dir::Paths::of(&project.hq_root, "m1");
-    let plan = run::plan(
-        &project,
-        &slot,
-        "rust",
-        &images,
-        &paths,
-        &nunki::mission::Header {
-            branch: "feat/alpha".to_string(),
-            base: "dev".to_string(),
-            lots: vec![nunki::mission::Lot {
-                id: "L1".to_string(),
-                title: "one".to_string(),
-            }],
-            integration: nunki::mission::Integration::None {
-                reason: "none".to_string(),
-            },
-            security: nunki::mission::Security::Gates,
-            rigor: Default::default(),
-            mutation_threshold: None,
-            hardening: Vec::new(),
-            arbiter: None,
-            run: None,
-            account: None,
-            model: None,
-            bounds: Default::default(),
-        },
-        nunki::harness::Role::Coder,
-        FRAMING,
-    )
-    .unwrap();
-    let engine = nunki::engine::fake::FakeEngine::default();
-    let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
-    let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
-
-    let mounts: Vec<String> = doc["services"][nunki::compose::AGENT_SERVICE]["volumes"]
-        .as_sequence()
-        .expect("the agent has mounts")
-        .iter()
-        .map(|v| v.as_str().unwrap_or_default().to_string())
-        .collect();
-    let expected = format!(
+    let copy = format!(
         "{}:{}",
-        nunki::exec::proof_volume("one"),
+        run::proof_volume("one", "m1", FRAMING),
         nunki::exec::PROOF_AT
     );
-    assert!(mounts.contains(&expected), "{mounts:?}");
-    let declared = doc["volumes"]
-        .as_mapping()
-        .expect("the document declares its named volumes");
-    assert!(
-        declared.contains_key(&nunki::yaml::Value::from(nunki::exec::proof_volume("one"))),
-        "a named volume is declared as well as mounted: {written}"
-    );
+    for role in Role::ALL {
+        let plan = run::plan(
+            &project,
+            &slot,
+            "rust",
+            &images,
+            &paths,
+            &header_with(with_services()),
+            role,
+            FRAMING,
+        )
+        .unwrap();
+        let engine = nunki::engine::fake::FakeEngine::default();
+        let written =
+            nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
+        let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
+        let mounts = |service: &str| -> Vec<String> {
+            doc["services"][service]["volumes"]
+                .as_sequence()
+                .unwrap_or_else(|| panic!("{role:?}: {service} has no mounts: {written}"))
+                .iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let proof = mounts(nunki::compose::PROOF_SERVICE);
+        assert!(proof.contains(&copy), "{role:?}: {proof:?}");
+        let agent = mounts(nunki::compose::AGENT_SERVICE);
+        assert!(
+            !agent
+                .iter()
+                .any(|m| m.contains(&run::proof_volume("one", "m1", FRAMING))
+                    || m.split(':').nth(1) == Some(nunki::exec::PROOF_AT)),
+            "{role:?}: the agent mounts the copy: {agent:?}"
+        );
+        let declared = doc["volumes"]
+            .as_mapping()
+            .expect("the document declares its named volumes");
+        assert!(
+            declared.contains_key(&nunki::yaml::Value::from(run::proof_volume(
+                "one", "m1", FRAMING
+            ))),
+            "a named volume is declared as well as mounted: {written}"
+        );
+    }
 }
 
 /// The allowlist a run reads is the perimeter its firewall enforces, role by
@@ -2347,10 +2344,7 @@ fn a_stack_that_declares_no_cache_carries_none() {
     let names: Vec<String> = plan.volumes.iter().map(|v| v.name.clone()).collect();
     assert_eq!(
         names,
-        vec![
-            nunki::exec::proof_volume("one"),
-            run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder),
-        ],
+        vec![run::harness_volume(&slot.name, "m1", FRAMING, Role::Coder),],
         "the core carried a volume nothing declared"
     );
 }
@@ -2747,6 +2741,21 @@ fn a_database_filled_after_the_lift_is_mounted_into_the_profile_that_is_up() {
         "{:?}",
         mounts_of(&after)
     );
+    // And the proof container gains it too: gate 8 runs there.
+    let proof_mounts = |doc: &nunki::yaml::Value| -> Vec<String> {
+        doc["services"][nunki::compose::PROOF_SERVICE]["volumes"]
+            .as_sequence()
+            .expect("the proof container has mounts")
+            .iter()
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert!(
+        proof_mounts(&after).contains(&format!("{}:{}:ro", db.display(), run::ADVISORIES_AT)),
+        "{:?}",
+        proof_mounts(&after)
+    );
+    assert_eq!(proof_mounts(&after), proof_mounts(&today));
     // Everything but the mounts, as a launch would write it today.
     let without_mounts = |mut doc: nunki::yaml::Value| {
         doc.get_mut("services")
@@ -3857,6 +3866,28 @@ fn mounted_volumes(
     framing: &str,
     role: Role,
 ) -> Vec<(String, String)> {
+    volumes_in(
+        project,
+        slot,
+        header,
+        mission,
+        framing,
+        role,
+        nunki::compose::AGENT_SERVICE,
+    )
+}
+
+/// The named volumes `service` mounts in the profile of `role` in mission
+/// `mission`, as (name, path in the container).
+fn volumes_in(
+    project: &Project,
+    slot: &nunki::slot::Slot,
+    header: &nunki::mission::Header,
+    mission: &str,
+    framing: &str,
+    role: Role,
+    service: &str,
+) -> Vec<(String, String)> {
     let images = nunki::image::Images {
         agent: "img/agent".into(),
         firewall: "img/fw".into(),
@@ -3871,7 +3902,7 @@ fn mounted_volumes(
     let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
     let doc: nunki::yaml::Value = nunki::yaml::from_str(&written).unwrap();
     let declared = doc["volumes"].as_mapping().unwrap();
-    doc["services"][nunki::compose::AGENT_SERVICE]["volumes"]
+    doc["services"][service]["volumes"]
         .as_sequence()
         .unwrap()
         .iter()
@@ -3919,17 +3950,16 @@ fn with_caches(dir: &Path) -> Project {
 /// mission: in the generated profiles of two missions and three roles, no
 /// two (mission, role) share a named volume. Such a write shows in no diff,
 /// and a settings file or a hook left in a shared harness state would
-/// configure the next role's harness.
-///
-/// The one exception is named, not hidden: the clean copy of `HEAD`
-/// (`/work/proof`) is still the slot's, and is a separate mission's to close.
+/// configure the next role's harness. Without exception: the clean copy of
+/// `HEAD` (`/work/proof`) is in no agent's container at all.
 #[test]
 fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     let dir = tempfile::tempdir().unwrap();
     let project = with_caches(dir.path());
     let slot = slot_at(dir.path());
     let header = header_with(with_services());
-    let proof = nunki::exec::proof_volume(&slot.name);
+    // The copy, by any name it has had, and the proof's caches.
+    let proof = format!("nunki-{}-proof", slot.name);
 
     let mut seen: Vec<(Owner, Mounted)> = Vec::new();
     for mission in ["m1", "m2"] {
@@ -3954,9 +3984,6 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
     for (i, (one, theirs)) in seen.iter().enumerate() {
         for (other, others) in &seen[i + 1..] {
             for (name, at) in theirs {
-                if *name == proof {
-                    continue;
-                }
                 assert!(
                     !others.iter().any(|(n, _)| n == name),
                     "{one:?} and {other:?} share {name} at {at}"
@@ -3964,13 +3991,14 @@ fn no_volume_a_run_writes_is_shared_with_another_role_or_another_mission() {
             }
         }
     }
-    // And the exception is the one it says it is.
-    for (_, mounted) in &seen {
+    // The copy, which used to be the exception, is in no agent's container:
+    // it is the proof container's alone.
+    for (owner, mounted) in &seen {
         assert!(
-            mounted
+            !mounted
                 .iter()
-                .any(|(n, a)| *n == proof && a == nunki::exec::PROOF_AT),
-            "{mounted:?}"
+                .any(|(n, a)| n.starts_with(&proof) || a == nunki::exec::PROOF_AT),
+            "{owner:?}: {mounted:?}"
         );
     }
 }
@@ -4136,19 +4164,14 @@ fn every_roles_volumes(
         .collect()
 }
 
-/// No volume of `before` is in `after`, but the slot's `/work/proof`, which
-/// is a separate mission's to close.
-fn share_nothing(slot: &nunki::slot::Slot, before: &[(Role, Mounted)], after: &[(Role, Mounted)]) {
-    let proof = nunki::exec::proof_volume(&slot.name);
+/// No volume of `before` is in `after`.
+fn share_nothing(before: &[(Role, Mounted)], after: &[(Role, Mounted)]) {
     for (role, mounted) in before {
         assert!(
             mounted.iter().any(|(_, at)| at == "/home/agent/.claude"),
             "{role:?} has no harness volume, and disjoint would prove nothing"
         );
         for (name, at) in mounted {
-            if *name == proof {
-                continue;
-            }
             for (other, theirs) in after {
                 assert!(
                     !theirs.iter().any(|(n, _)| n == name),
@@ -4194,7 +4217,7 @@ fn a_mission_framed_again_under_an_archived_id_shares_no_volume_with_the_first()
     let mut second = fresh_state("m1");
     let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
 
-    share_nothing(&slot, &before, &after);
+    share_nothing(&before, &after);
 }
 
 /// The same, with the first mission's folder and state removed by hand
@@ -4220,7 +4243,7 @@ fn a_mission_framed_again_after_its_folder_was_removed_by_hand_shares_no_volume(
     let mut second = fresh_state("m1");
     let after = every_roles_volumes(&project, &slot, "m1", &second.framing());
 
-    share_nothing(&slot, &before, &after);
+    share_nothing(&before, &after);
 }
 
 /// One mission's volume names are the same from one run to the next: the
@@ -4554,4 +4577,275 @@ fn a_base_level_with_its_remote_tracking_ref_is_compared_on_the_exact_refs() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The proof's caches are its own: no agent's container mounts one, and the
+/// proof mounts no role's — not even where the two land on the same path,
+/// which is where the stack declares its cache. And they belong to one
+/// mission, the owner's ruling of 2026-12-08, as the roles' do: every role
+/// of a mission's framing finds the same copy and caches — what keeps them
+/// warm across the mission's gates — and another mission, or the same id
+/// framed again, finds none of them. What a mission's own code leaves in its
+/// build cache is never read by another mission's proof.
+#[test]
+fn the_proofs_caches_are_its_own_and_belong_to_one_mission() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let proof = |mission: &str, framing: &str, role: Role| {
+        volumes_in(
+            &project,
+            &slot,
+            &header,
+            mission,
+            framing,
+            role,
+            nunki::compose::PROOF_SERVICE,
+        )
+    };
+    let other_framing = "fedcba987654";
+
+    let mut agents: Vec<String> = Vec::new();
+    for mission in ["m1", "m2"] {
+        for framing in [FRAMING, other_framing] {
+            for role in Role::ALL {
+                agents.extend(
+                    mounted_volumes(&project, &slot, &header, mission, framing, role)
+                        .into_iter()
+                        .map(|(name, _)| name),
+                );
+            }
+        }
+    }
+
+    for mission in ["m1", "m2"] {
+        for framing in [FRAMING, other_framing] {
+            let first = proof(mission, framing, Role::Coder);
+            // The copy and the cache the stack declares, both the mission's.
+            assert_eq!(
+                first,
+                vec![
+                    (
+                        run::proof_volume("one", mission, framing),
+                        nunki::exec::PROOF_AT.to_string()
+                    ),
+                    (
+                        run::proof_cache_volume(
+                            "one",
+                            mission,
+                            framing,
+                            "/home/agent/.cargo/registry"
+                        ),
+                        "/home/agent/.cargo/registry".to_string()
+                    ),
+                ],
+            );
+            for (name, at) in &first {
+                assert!(
+                    !agents.contains(name),
+                    "an agent's container mounts {name} at {at}"
+                );
+            }
+            // Every role of the framing reads the same ones.
+            for role in Role::ALL {
+                assert_eq!(proof(mission, framing, role), first, "{role:?}");
+            }
+            // And no other mission, nor this one framed again, does.
+            for (other_mission, other) in [("m1", FRAMING), ("m1", other_framing), ("m2", FRAMING)]
+            {
+                if (other_mission, other) == (mission, framing) {
+                    continue;
+                }
+                let theirs = proof(other_mission, other, Role::Coder);
+                assert!(
+                    !first.iter().any(|v| theirs.contains(v)),
+                    "{mission}/{framing} and {other_mission}/{other} share {first:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A campaign outside missions runs in a proof container whose copy and
+/// caches are its own: the slot's profile, as the last mission's launch
+/// wrote it, is pointed at `nunki-<slot>-proof.off-mission.base…` and
+/// lifted again. It names none of that mission's proof volumes, and keeps
+/// the proof's binds and the agent as they were. What that mission's code
+/// left in its copy, its `target/` or its registry is never read by the
+/// base's campaign.
+#[test]
+fn a_campaign_outside_missions_gets_a_copy_and_caches_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    // The mirror, as every slot nunki makes has one, and the stack's
+    // campaign script, as `nunki init` writes it.
+    std::fs::create_dir_all(nunki::git::mirror_of(&slot.tree)).unwrap();
+    let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    let header = header_with(with_services());
+    let (plan, before) = profile_for(&project, &slot, &header, Role::Coder);
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    std::fs::write(
+        &file,
+        nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap(),
+    )
+    .unwrap();
+
+    run::proof_off_mission(&engine, &project, &slot, "rust").unwrap();
+
+    let after: nunki::yaml::Value =
+        nunki::yaml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mounts = |doc: &nunki::yaml::Value, service: &str| -> Vec<String> {
+        doc["services"][service]["volumes"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    let named = |doc: &nunki::yaml::Value| -> Vec<String> {
+        mounts(doc, nunki::compose::PROOF_SERVICE)
+            .into_iter()
+            .filter(|m| !m.starts_with('/'))
+            .collect()
+    };
+    let registry = "/home/agent/.cargo/registry";
+    assert_eq!(
+        named(&after),
+        vec![
+            format!(
+                "{}:{}",
+                run::proof_volume("one", run::OFF_MISSION, run::OFF_MISSION_FRAMING),
+                nunki::exec::PROOF_AT
+            ),
+            format!(
+                "{}:{registry}",
+                run::proof_cache_volume(
+                    "one",
+                    run::OFF_MISSION,
+                    run::OFF_MISSION_FRAMING,
+                    registry
+                )
+            ),
+        ]
+    );
+    // None of the mission's proof volumes, which it did name before.
+    let theirs = run::proof_volume("one", "m1", FRAMING);
+    assert!(named(&before).iter().any(|m| m.starts_with(&theirs)));
+    assert!(
+        !named(&after).iter().any(|m| m.starts_with(&theirs)),
+        "{:?}",
+        named(&after)
+    );
+    // Declared, so Compose makes them.
+    let declared = after["volumes"].as_mapping().unwrap();
+    for m in named(&after) {
+        let name = m.split(':').next().unwrap().to_string();
+        assert!(
+            declared.contains_key(&nunki::yaml::Value::from(name.clone())),
+            "{name}"
+        );
+    }
+    // The proof's binds are what the campaign needs and nothing else, all
+    // read-only: the mirror, and the stack's `mutation.sh`. None of the
+    // last mission's: its folder above all, which it did bind before.
+    let binds = |doc: &nunki::yaml::Value| -> Vec<String> {
+        mounts(doc, nunki::compose::PROOF_SERVICE)
+            .into_iter()
+            .filter(|m| m.starts_with('/'))
+            .collect()
+    };
+    let mission_folder = nunki::mission::dir::Paths::of(&project.hq_root, "m1").dir;
+    assert!(
+        binds(&before)
+            .iter()
+            .any(|m| m.starts_with(&*mission_folder.to_string_lossy())),
+        "{:?}",
+        binds(&before)
+    );
+    assert_eq!(
+        binds(&after),
+        vec![
+            format!(
+                "{}:{}:ro",
+                nunki::git::mirror_of(&slot.tree).display(),
+                nunki::exec::MIRROR_AT
+            ),
+            format!(
+                "{}:{}/{}:ro",
+                script.display(),
+                run::STACK_AT,
+                nunki::mutants::SCRIPT
+            ),
+        ]
+    );
+    assert!(
+        !binds(&after)
+            .iter()
+            .any(|m| m.contains("/work/mission") || m.contains(&*mission_folder.to_string_lossy())),
+        "{:?}",
+        binds(&after)
+    );
+    assert_eq!(
+        mounts(&after, nunki::compose::AGENT_SERVICE),
+        mounts(&before, nunki::compose::AGENT_SERVICE)
+    );
+    // And lifted again, so the proof container is recreated on them.
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|c| matches!(c, nunki::engine::fake::Call::Up(_))),
+        "{:?}",
+        engine.calls()
+    );
+    // No mission's framing is `base`: a framing is twelve hexadecimal digits.
+    assert_eq!(run::new_framing().len(), 12);
+    assert!(run::new_framing().chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+/// A profile with no proof container — one written before it existed — is
+/// refused, not lifted for a campaign outside missions.
+#[test]
+fn a_profile_with_no_proof_container_is_not_used_outside_missions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "services:\n  agent:\n    volumes: []\n").unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let err = run::proof_off_mission(&engine, &project, &slot, "rust").unwrap_err();
+    assert!(err.to_string().contains("no proof container"), "{err}");
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+}
+
+/// A bind source that is missing is refused, not lifted: the engine would
+/// create it, empty and as root. The profile is left as it was.
+#[test]
+fn a_campaign_outside_missions_refuses_a_bind_source_that_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = with_caches(dir.path());
+    let slot = slot_at(dir.path());
+    let header = header_with(with_services());
+    let (plan, _) = profile_for(&project, &slot, &header, Role::Coder);
+    let file = run::profile_path(&project, &slot.name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let engine = nunki::engine::fake::FakeEngine::default();
+    let written = nunki::compose::generate(&plan, nunki::engine::Engine::dialect(&engine)).unwrap();
+    std::fs::write(&file, &written).unwrap();
+    assert!(!nunki::git::mirror_of(&slot.tree).exists());
+
+    let err = run::proof_off_mission(&engine, &project, &slot, "rust").unwrap_err();
+
+    assert!(
+        matches!(&err, run::RunError::MissingBind(path) if *path == nunki::git::mirror_of(&slot.tree)),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
 }

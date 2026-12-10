@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::check::{Check, Verdict};
 use crate::compose::model::{Service, depends_on_healthy};
-use crate::compose::{AGENT_SERVICE, FIREWALL_SERVICE, NamedVolume, Plan, UserIds};
+use crate::compose::{AGENT_SERVICE, FIREWALL_SERVICE, NamedVolume, PROOF_SERVICE, Plan, UserIds};
 use crate::engine::{Engine, EngineError};
 use crate::harness::Role;
 use crate::image::{self, Images};
@@ -358,7 +358,11 @@ fn say(reached: bool) -> &'static str {
 /// the thing under test here. The mounts differ and are not probed. The
 /// system profile is planned differently, by `run::plan` itself — see
 /// [`system_plan`].
-fn plan(
+///
+/// Public so that a test can hold what it carries to account without
+/// lifting it: the proof container a mission profile has, on a copy of the
+/// check's own.
+pub fn plan(
     project: &Project,
     slot: &Slot,
     stack: &str,
@@ -410,6 +414,18 @@ fn plan(
         perimeter,
         project_services: None,
         prober: None,
+        // The proof container a mission profile carries, on a copy of the
+        // check's own, which the check's `down` takes with it.
+        proof: Some(crate::run::proof_plan(
+            project,
+            &Slot {
+                name: format!("{}-check", slot.name),
+                tree: slot.tree.clone(),
+            },
+            "check",
+            "check",
+            stack,
+        )),
         start: None,
     })
 }
@@ -444,4 +460,9 @@ fn prober_service(image: &str, user: UserIds) -> Service {
 
 /// The services a probe run lifts, named for a caller that wants to stop
 /// them.
-pub const SERVICES: [&str; 3] = [AGENT_SERVICE, FIREWALL_SERVICE, PROBER_SERVICE];
+pub const SERVICES: [&str; 4] = [
+    AGENT_SERVICE,
+    FIREWALL_SERVICE,
+    PROOF_SERVICE,
+    PROBER_SERVICE,
+];

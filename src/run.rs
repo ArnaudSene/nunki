@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::compose::{AGENT_SERVICE, FIREWALL_SERVICE, NamedVolume, Plan, UserIds};
+use crate::compose::{AGENT_SERVICE, FIREWALL_SERVICE, NamedVolume, PROOF_SERVICE, Plan, UserIds};
 use crate::engine::spawn::ContainerSpawner;
 use crate::engine::{Engine, EngineError};
 use crate::git;
@@ -265,6 +265,11 @@ pub enum RunError {
     NotApprovedAtStart(Box<UnapprovedAtStart>),
     #[error("{0} is not a profile nunki can read back ({1}) — the next launch writes it again")]
     ProfileUnreadable(PathBuf, String),
+    #[error(
+        "{0} would be bind-mounted into the proof container and does not exist: the engine \
+         would create it empty, as root, in its place — nothing is lifted"
+    )]
+    MissingBind(PathBuf),
     /// The project's `<base>` is strictly behind `origin/<base>` as last
     /// fetched: a mission started now would start from an old base. Boxed,
     /// as [`RunError::NotApprovedAtStart`] is, for the size of what it says.
@@ -884,7 +889,7 @@ pub fn switch_out(
     // `stop` and never `down`: `down` would take the project's services
     // with it.
     if file.is_file() {
-        engine.stop(file, compose_project, &SERVICES)?;
+        engine.stop(file, compose_project, &services_in(file))?;
         crate::mutants::forget_running(&project.hq_root, &slot.name)
             .map_err(|e| RunError::Launch(e.to_string()))?;
     }
@@ -1382,7 +1387,8 @@ pub fn relift(
 /// would have written ([`crate::compose::mount`]), the file is restricted again
 /// — it is the human's, and one an older nunki wrote still carries the token
 /// until the next launch rewrites it (#170) — and the profile is lifted the
-/// way [`relift`] lifts it, so the engine recreates the agent with the mount.
+/// way [`relift`] lifts it, so the engine recreates the agent and the proof
+/// container with the mount.
 ///
 /// Nothing is touched while a mutation campaign is filed: it lives in the
 /// container this would recreate. The caller keeps the other inhabitant, the
@@ -1401,28 +1407,37 @@ pub fn remount_advisories(
     let text = std::fs::read_to_string(&file).map_err(|e| RunError::Io(file.clone(), e))?;
     let mut document: crate::yaml::Value = crate::yaml::from_str(&text)
         .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
-    // A profile with no agent mounting anything is not one a launch wrote,
-    // and not one to mend: gate 8 still says what it is missing.
-    let Some(volumes) = document
-        .get_mut("services")
-        .and_then(|s| s.get_mut(AGENT_SERVICE))
-        .and_then(|a| a.get_mut("volumes"))
-        .and_then(|v| v.as_sequence_mut())
-    else {
-        return Ok(Vec::new());
-    };
-    // By where it lands, not by the whole line: a database the stack has
-    // since moved is still mounted there, and a second mount at the same
-    // path is one the engine refuses.
-    let landed: Vec<String> = volumes
-        .iter()
-        .filter_map(|v| v.as_str()?.split(':').nth(1).map(str::to_string))
-        .collect();
-    let missing: Vec<(PathBuf, PathBuf)> = wanted
-        .into_iter()
-        .filter(|(_, at)| !landed.iter().any(|l| Path::new(l) == at))
-        .collect();
-    if missing.is_empty() {
+    // Into each container that mounts the databases: the agent's, and the
+    // proof container's, where gate 8 runs. A profile with neither mounting
+    // anything is not one a launch wrote, and not one to mend: gate 8 still
+    // says what it is missing.
+    let mut missing_in: Vec<(&'static str, Vec<(PathBuf, PathBuf)>)> = Vec::new();
+    for service in [AGENT_SERVICE, PROOF_SERVICE] {
+        let Some(volumes) = document
+            .get("services")
+            .and_then(|s| s.get(service))
+            .and_then(|a| a.get("volumes"))
+            .and_then(|v| v.as_sequence())
+        else {
+            continue;
+        };
+        // By where it lands, not by the whole line: a database the stack has
+        // since moved is still mounted there, and a second mount at the same
+        // path is one the engine refuses.
+        let landed: Vec<String> = volumes
+            .iter()
+            .filter_map(|v| v.as_str()?.split(':').nth(1).map(str::to_string))
+            .collect();
+        let missing: Vec<(PathBuf, PathBuf)> = wanted
+            .iter()
+            .filter(|(_, at)| !landed.iter().any(|l| Path::new(l) == at))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            missing_in.push((service, missing));
+        }
+    }
+    if missing_in.is_empty() {
         return Ok(Vec::new());
     }
     // A campaign that cannot be read is not known to be gone.
@@ -1435,13 +1450,27 @@ pub fn remount_advisories(
     // The rule every launch holds, held here too: this adds mounts without
     // going through the generator that refuses them.
     let kept_out = crate::forge::kept_out(&project.home);
-    for (host, _) in &missing {
-        crate::compose::refuse_exposing(host, &kept_out)?;
+    for (_, missing) in &missing_in {
+        for (host, _) in missing {
+            crate::compose::refuse_exposing(host, &kept_out)?;
+        }
     }
-    for (host, at) in &missing {
-        volumes.push(crate::yaml::Value::String(crate::compose::mount(
-            host, at, "ro",
-        )));
+    let mut added: Vec<PathBuf> = Vec::new();
+    for (service, missing) in &missing_in {
+        let volumes = document
+            .get_mut("services")
+            .and_then(|s| s.get_mut(service))
+            .and_then(|a| a.get_mut("volumes"))
+            .and_then(|v| v.as_sequence_mut())
+            .expect("read above as a sequence of this very document");
+        for (host, at) in missing {
+            volumes.push(crate::yaml::Value::String(crate::compose::mount(
+                host, at, "ro",
+            )));
+            if !added.contains(host) {
+                added.push(host.clone());
+            }
+        }
     }
     let written = crate::yaml::to_string(&document)
         .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
@@ -1449,7 +1478,136 @@ pub fn remount_advisories(
     restrict(&file)?;
     let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
     relift(engine, project, &file, &compose_project)?;
-    Ok(missing.into_iter().map(|(host, _)| host).collect())
+    Ok(added)
+}
+
+/// Whether the profile at `file` has slot `slot`'s proof container on the
+/// copy of campaigns outside missions ([`proof_off_mission`]).
+pub fn proof_is_off_mission(file: &Path, slot: &str) -> Result<bool, RunError> {
+    let text = std::fs::read_to_string(file).map_err(|e| RunError::Io(file.to_path_buf(), e))?;
+    let document: crate::yaml::Value = crate::yaml::from_str(&text)
+        .map_err(|e| RunError::ProfileUnreadable(file.to_path_buf(), e.to_string()))?;
+    let copy = format!(
+        "{}:{}",
+        proof_volume(slot, OFF_MISSION, OFF_MISSION_FRAMING),
+        crate::exec::PROOF_AT
+    );
+    Ok(document["services"][PROOF_SERVICE]["volumes"]
+        .as_sequence()
+        .is_some_and(|mounts| mounts.iter().any(|m| m.as_str() == Some(copy.as_str()))))
+}
+
+/// The mission id and the framing value the proof volumes of a campaign
+/// outside missions are named after ([`proof_plan`]): its copy is
+/// `nunki-<slot>-proof.off-mission.base`. No mission's framing is `base` —
+/// a framing is twelve hexadecimal digits ([`new_framing`]) — so no
+/// mission's profile ever mounts them, and `slot reset` finds them by the
+/// proof's prefix like any mission's.
+pub const OFF_MISSION: &str = "off-mission";
+pub const OFF_MISSION_FRAMING: &str = "base";
+
+/// Point the slot's proof container at the copy and caches of campaigns
+/// outside missions, and lift it so (SPEC 4.4, the campaigns outside
+/// missions).
+///
+/// A campaign outside missions runs on the base's code, which the human
+/// merged, and on nothing a mission's code left: not the last mission's
+/// copy, its `target/` or its registry, from a branch the human may have
+/// rejected. Its caller refuses a slot a mission occupies, so the profile
+/// here is the one the slot's last launch wrote, and no mission is using
+/// it. Only the proof container changes: its named volumes become those
+/// [`proof_plan`] names for [`OFF_MISSION`], its binds are only what the
+/// campaign needs — the mirror and each stack's `mutation.sh`, read-only, and
+/// never a mission's folder; a missing source is refused —
+/// and the profile is lifted the way a launch
+/// lifts it ([`relift`]), which recreates the proof container on them. The
+/// next launch writes the slot's profile again, for its mission, after
+/// ending any campaign in flight (`end_campaign_before_switching`).
+pub fn proof_off_mission(
+    engine: &dyn Engine,
+    project: &Project,
+    slot: &Slot,
+    stack: &str,
+) -> Result<(), RunError> {
+    let file = profile_path(project, &slot.name);
+    let text = std::fs::read_to_string(&file).map_err(|e| RunError::Io(file.clone(), e))?;
+    let mut document: crate::yaml::Value = crate::yaml::from_str(&text)
+        .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
+    let own = proof_plan(project, slot, OFF_MISSION, OFF_MISSION_FRAMING, stack);
+    let Some(volumes) = document
+        .get_mut("services")
+        .and_then(|s| s.get_mut(PROOF_SERVICE))
+        .and_then(|p| p.get_mut("volumes"))
+        .and_then(|v| v.as_sequence_mut())
+    else {
+        return Err(RunError::ProfileUnreadable(
+            file.clone(),
+            "it has no proof container".to_string(),
+        ));
+    };
+    // What the campaign needs and nothing else, read-only: the mirror its
+    // copy is brought from, and each stack's `mutation.sh`. No mission's
+    // folder, no database, no rulings: none of the last mission's binds
+    // survive. A source that is missing is refused here, for the engine
+    // would create it, empty and as root.
+    let mut binds: Vec<(PathBuf, PathBuf)> = vec![own.mirror.clone()];
+    binds.extend(
+        stack_scripts(project, stack)
+            .into_iter()
+            .filter(|(host, _)| {
+                host.file_name()
+                    .is_some_and(|n| n == crate::mutants::SCRIPT)
+            }),
+    );
+    for (host, _) in &binds {
+        if !host.exists() {
+            return Err(RunError::MissingBind(host.clone()));
+        }
+    }
+    let kept_out = crate::forge::kept_out(&project.home);
+    for (host, _) in &binds {
+        crate::compose::refuse_exposing(host, &kept_out)?;
+    }
+    volumes.clear();
+    for volume in own.volumes() {
+        volumes.push(crate::yaml::Value::String(format!(
+            "{}:{}",
+            volume.name,
+            volume.at.display()
+        )));
+    }
+    for (host, at) in &binds {
+        volumes.push(crate::yaml::Value::String(crate::compose::mount(
+            host, at, "ro",
+        )));
+    }
+    if document.get("volumes").is_none()
+        && let Some(top) = document.as_mapping_mut()
+    {
+        top.insert(
+            crate::yaml::Value::from("volumes"),
+            crate::yaml::Value::Mapping(crate::yaml::Mapping::new()),
+        );
+    }
+    let Some(declared) = document.get_mut("volumes").and_then(|v| v.as_mapping_mut()) else {
+        return Err(RunError::ProfileUnreadable(
+            file.clone(),
+            "its volumes are not a mapping".to_string(),
+        ));
+    };
+    for volume in own.volumes() {
+        declared.insert(
+            crate::yaml::Value::from(volume.name.clone()),
+            crate::yaml::Value::Null,
+        );
+    }
+    let written = crate::yaml::to_string(&document)
+        .map_err(|e| RunError::ProfileUnreadable(file.clone(), e.to_string()))?;
+    std::fs::write(&file, written).map_err(|e| RunError::Io(file.clone(), e))?;
+    restrict(&file)?;
+    let compose_project = crate::compose::project_name(&project.session(), &slot.name)?;
+    relift(engine, project, &file, &compose_project)?;
+    Ok(())
 }
 
 /// Take down `stale`, out of what the engine `listed` for the project, and
@@ -1708,8 +1866,41 @@ pub fn profile_path(project: &Project, slot: &str) -> PathBuf {
     project.hq_root.join("profiles").join(format!("{slot}.yml"))
 }
 
-/// The services a mission's profile lifts, for a caller taking them down.
-pub const SERVICES: [&str; 2] = [AGENT_SERVICE, FIREWALL_SERVICE];
+/// The services a mission's profile lifts, for a caller taking them down,
+/// freezing or killing them: the agent, its sidecar, and the proof
+/// container that shares the sidecar's namespace.
+pub const SERVICES: [&str; 3] = [AGENT_SERVICE, FIREWALL_SERVICE, PROOF_SERVICE];
+
+/// Whether the profile at `file` declares `service`. What tells a profile
+/// written before the proof container existed from one written since.
+pub fn declares(file: &Path, service: &str) -> Result<bool, RunError> {
+    let text = std::fs::read_to_string(file).map_err(|e| RunError::Io(file.to_path_buf(), e))?;
+    let document: crate::yaml::Value = crate::yaml::from_str(&text)
+        .map_err(|e| RunError::ProfileUnreadable(file.to_path_buf(), e.to_string()))?;
+    Ok(document
+        .get("services")
+        .and_then(|s| s.get(service))
+        .is_some())
+}
+
+/// Of [`SERVICES`], those a stop, a pause, an unpause or a kill names on
+/// the profile at `file`: every one, but the proof container when the
+/// profile is readable and declares none — a profile written before the
+/// proof container existed. The engine refuses a gesture naming a service
+/// its file does not hold, so naming it there would leave a launch after
+/// the install unable to take the previous profile down, and the emergency
+/// brake unable to brake.
+///
+/// Only the proof container is ever left out, and never the agent or its
+/// sidecar: Compose reads a gesture naming no service as one on every
+/// service of the project, the project's own included.
+pub fn services_in(file: &Path) -> Vec<&'static str> {
+    let without_proof = matches!(declares(file, PROOF_SERVICE), Ok(false));
+    SERVICES
+        .into_iter()
+        .filter(|service| !(without_proof && *service == PROOF_SERVICE))
+        .collect()
+}
 
 /// Put the slot on the mission's branch, from its base, and bring the slot's
 /// own base branch to the project's base when the mission branch is made —
@@ -1923,18 +2114,27 @@ pub fn plan(
         perimeter,
         project_services,
         prober: None,
+        // The proof container's own: the mission's copy of HEAD with its build
+        // cache, the slot's mirror it is brought from, and the mission's caches
+        // (SPEC 4.2, 4.4 gate 7).
+        proof: Some(proof_plan(
+            project,
+            slot,
+            &mission_of(paths),
+            framing,
+            stack,
+        )),
         start: Some((start_dir(project, &slot.name), PathBuf::from(START_AT))),
     })
 }
 
-/// The named volumes a role's profile carries.
+/// The named volumes a role's agent container carries.
 ///
-/// The first three are every profile's: the clean copy of `HEAD` with its
-/// build cache, the harness's sessions, the package cache. The rest exist
-/// only for the security agent, whose tree is mounted read-only — the stack
-/// declares what an execution must still be able to write and it is mounted
-/// as a volume of its own (SPEC 4.2, rule 3). What is not declared stays
-/// closed.
+/// The first two are every profile's: the harness's sessions and the
+/// package cache. The rest exist only for the security agent, whose tree is
+/// mounted read-only — the stack declares what an execution must still be
+/// able to write and it is mounted as a volume of its own (SPEC 4.2, rule
+/// 3). What is not declared stays closed.
 ///
 /// **The harness's state, the caches and the security agent's writable
 /// directories belong to one mission and one role**, never to the slot. A
@@ -1945,8 +2145,10 @@ pub fn plan(
 /// and a poisoned cache would be read by the next mission. Per mission and
 /// role, it is read again only by that role's next run of that mission,
 /// which is what resuming a session needs (SPEC 4.3). The cost: every mission
-/// and every role starts with cold caches. The clean copy of `HEAD` stays the
-/// slot's (`/work/proof`), and is not this function's to change.
+/// and every role starts with cold caches.
+///
+/// The clean copy of `HEAD` is not among them: it is the proof container's
+/// alone ([`Plan::proof`]), and no agent's container mounts it.
 fn volumes(
     project: &Project,
     slot: &Slot,
@@ -1955,12 +2157,7 @@ fn volumes(
     stack: &str,
     role: Role,
 ) -> Vec<NamedVolume> {
-    let mut volumes = vec![
-        // The clean copy of HEAD that `nunki exec` replays proofs on, and its
-        // build cache with it: warmed once per slot and kept (SPEC 4.2,
-        // 4.4 gate 7).
-        crate::exec::volume(&slot.name),
-    ];
+    let mut volumes = Vec::new();
     // The harness keeps its sessions somewhere, so resuming survives a
     // rebuilt container (SPEC 4.3) — and **the adapter says where**. This was
     // `/home/agent/.claude`, one harness's default written into the core.
@@ -2044,15 +2241,81 @@ pub fn cache_volume(slot: &str, mission: &str, framing: &str, role: Role, path: 
     )
 }
 
+/// The volume the clean copy of `HEAD` is kept in, for one mission
+/// ([`proof_plan`]): the copy and its build cache (`target/`) with it, warmed
+/// once per mission and kept (SPEC 4.4, gate 7). Per mission, the owner's
+/// ruling of 2026-12-08: what a mission's own code — a `build.rs`, a test —
+/// leaves in the build cache is never read by another mission's proof. The
+/// cost, accepted: the first gate of each mission builds cold. Mounted by
+/// the proof container alone.
+pub fn proof_volume(slot: &str, mission: &str, framing: &str) -> String {
+    format!(
+        "nunki-{slot}-proof.{}.{}",
+        sanitise(mission),
+        sanitise(framing)
+    )
+}
+
+/// The volume one declared cache of the proof's is kept in, for one mission
+/// ([`proof_plan`]): never a role's ([`cache_volume`]), which that role's
+/// agent writes, and mounted by the proof container alone.
+pub fn proof_cache_volume(slot: &str, mission: &str, framing: &str, path: &str) -> String {
+    format!(
+        "nunki-{slot}-proof.{}.{}.{}",
+        sanitise(mission),
+        sanitise(framing),
+        sanitise(path)
+    )
+}
+
+/// What a slot's proof container mounts for one mission (SPEC 4.2, 4.4
+/// gate 7): the mission's copy of `HEAD`, the slot's host mirror read-only
+/// — which the copy is brought from — and the mission's own caches, at the
+/// paths `stack` and the stacks judged with it declare.
+pub fn proof_plan(
+    project: &Project,
+    slot: &Slot,
+    mission: &str,
+    framing: &str,
+    stack: &str,
+) -> crate::compose::ProofPlan {
+    let mut paths: Vec<String> = Vec::new();
+    for j in judged(project, stack) {
+        for path in project.stack_caches(&j.stack.name) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    crate::compose::ProofPlan {
+        copy: NamedVolume {
+            name: proof_volume(&slot.name, mission, framing),
+            at: PathBuf::from(crate::exec::PROOF_AT),
+        },
+        mirror: (
+            git::mirror_of(&slot.tree),
+            PathBuf::from(crate::exec::MIRROR_AT),
+        ),
+        caches: paths
+            .into_iter()
+            .map(|path| NamedVolume {
+                name: proof_cache_volume(&slot.name, mission, framing, &path),
+                at: PathBuf::from(path),
+            })
+            .collect(),
+    }
+}
+
 /// The prefixes of every per-mission volume of slot `slot`, whatever the
 /// mission, its framing or the role: what [`crate::slot::reset`] recognises
 /// as the slot's own among the volumes the engine lists, including those
 /// of a mission whose folder and state are gone.
-pub fn per_mission_prefixes(slot: &str) -> [String; 3] {
+pub fn per_mission_prefixes(slot: &str) -> [String; 4] {
     [
         format!("nunki-{slot}-harness."),
         format!("nunki-{slot}-cache."),
         format!("nunki-{slot}-security."),
+        format!("nunki-{slot}-proof."),
     ]
 }
 

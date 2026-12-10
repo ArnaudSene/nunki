@@ -7,6 +7,12 @@
 
 mod common;
 
+/// The live proof that what an agent writes never reaches a proof: red on
+/// `dev`, green on this branch. Its own file, so that it compiles on `dev`
+/// too, as a test target of its own (see its documentation).
+#[path = "live/proof.rs"]
+mod proof_live;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -16,15 +22,30 @@ use nunki::project::{Config, Project};
 use nunki::slot::Slot;
 
 #[test]
-fn a_slot_names_its_own_copy_and_mounts_it_where_the_spec_says() {
-    assert_eq!(exec::proof_volume("one"), "nunki-one-proof");
-    let volume = exec::volume("one");
-    assert_eq!(volume.name, "nunki-one-proof");
-    assert_eq!(volume.at, PathBuf::from(PROOF_AT));
+fn a_mission_names_its_own_copy_and_the_proof_mounts_it_where_the_spec_says() {
+    let slot = Slot {
+        name: "one".into(),
+        tree: PathBuf::from("/h/slots/one"),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let project = project(dir.path());
+    let plan = nunki::run::proof_plan(&project, &slot, "m1", "0123abcd4567", "rust");
+    assert_eq!(plan.copy.name, "nunki-one-proof.m1.0123abcd4567");
+    assert_eq!(plan.copy.at, PathBuf::from(PROOF_AT));
+    // The mirror nunki keeps beside the slot, and nowhere in the tree.
+    assert_eq!(
+        plan.mirror,
+        (
+            PathBuf::from("/h/slots/.nunki-git/one"),
+            PathBuf::from(exec::MIRROR_AT)
+        )
+    );
     // Not the working tree, and that is the whole point of the verb.
     assert_ne!(PROOF_AT, nunki::run::TREE_AT);
+    // And never the volume every nunki before kept the copy in.
+    assert_eq!(exec::legacy_proof_volume("one"), "nunki-one-proof");
+    assert_ne!(plan.copy.name, exec::legacy_proof_volume("one"));
 }
-
 #[test]
 fn a_slot_with_no_profile_up_says_what_to_do_about_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -174,11 +195,25 @@ fn a_slot_whose_containers_are_down_is_lifted_before_its_copy_is_refreshed() {
     );
     assert_eq!(ups(&through_run), 1, "{:?}", through_run.calls());
 
-    // Up: not lifted again.
+    // Up: not lifted again. The proof container is the one asked about:
+    // the copy lives there.
     let up_already =
-        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+        Arc::new(FakeEngine::default().with_container(nunki::compose::PROOF_SERVICE, "cafe1234"));
     let _ = exec::refresh(&project, &slot, up_already.clone());
     assert_eq!(ups(&up_already), 0, "{:?}", up_already.calls());
+
+    // The agent's container up and the proof container down is a slot whose
+    // copy has nowhere to be refreshed: lifted.
+    let agent_only =
+        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+    let _ = exec::refresh(&project, &slot, agent_only.clone());
+    assert_eq!(ups(&agent_only), 1, "{:?}", agent_only.calls());
+
+    // And `--tree` asks after the agent's container, where it runs.
+    let tree_up =
+        Arc::new(FakeEngine::default().with_container(nunki::compose::AGENT_SERVICE, "cafe1234"));
+    let _ = exec::run(&project, &slot, tree_up.clone(), &["true".into()], On::Tree);
+    assert_eq!(ups(&tree_up), 0, "{:?}", tree_up.calls());
 }
 
 /// A profile nunki wrote for slot `one`, holding `services` beside its own
@@ -390,12 +425,13 @@ fn git(at: &Path, args: &[&str]) -> String {
 
 /// What `nunki exec` is for, proved the only way it can be.
 ///
-/// A tree with one commit, an **uncommitted** file beside it, and an ignored
-/// directory standing in for a build cache. The copy must hold the commit,
-/// must not hold the uncommitted file — that is the defect this verb exists
-/// to prevent, a battery replayed in a tree an agent has been living in —
-/// and must keep the ignored directory across a refresh, because SPEC 4.4
-/// wants the cache warmed once per slot and kept.
+/// A tree with one commit, an **uncommitted** file beside it, and the build
+/// cache its stack declares (`target`). The copy must hold the commit, must
+/// not hold the uncommitted file — that is the defect this verb exists to
+/// prevent, a battery replayed in a tree an agent has been living in — and
+/// must keep the declared cache across a refresh, because SPEC 4.4 wants
+/// the cache warmed once per mission and kept. What the project ignores and
+/// the stack does not declare is not a cache, and is cleaned.
 ///
 /// ```text
 /// cargo test --test exec -- --ignored --nocapture
@@ -405,10 +441,19 @@ fn git(at: &Path, args: &[&str]) -> String {
 fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     let dir = tempfile::tempdir().unwrap();
     let project = project(dir.path());
+    // The copy's build cache, as the Rust stack declares it in its
+    // `writable.txt`: what a refresh spares, by name. Never the project's
+    // ignore rules, which a proof can write (volet 1).
+    std::fs::create_dir_all(project.fragment("rust")).unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::WRITABLE_FILE),
+        "target\n",
+    )
+    .unwrap();
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(&tree).unwrap();
     git(&tree, &["init", "-q", "-b", "work"]);
-    std::fs::write(tree.join(".gitignore"), "cache/\n").unwrap();
+    std::fs::write(tree.join(".gitignore"), "target/\nscratch/\n").unwrap();
     std::fs::write(tree.join("hello.txt"), "from the commit\n").unwrap();
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "the lot"]);
@@ -422,19 +467,22 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     };
     let file = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // Alpine plus git: this test is about what the copy contains, not about
-    // ownership — that one is settled by the mount point nunki's own image
-    // layer creates, and measured there.
-    //
-    // Which is why `safe.directory` is set below. A real profile runs as the
-    // host's own uid (`compose::generate` writes `user:`), so git in the
-    // container and the owner of the mounted tree are the same person and it
-    // never asks. This fixture runs as root, because it installs git at
-    // start-up and `apk` needs to. On Linux git then refuses the tree —
-    // "detected dubious ownership", measured on the ubuntu runner — while on
-    // macOS the engine's file sharing hides the mismatch and it passes. The
-    // fixture says out loud what the real profile gets by construction.
-    let volume = exec::proof_volume(&slot.name);
+    // Alpine plus git, and the proof run as the host's uid, as a real
+    // profile runs it: as root, the fetch from the host-owned mirror is
+    // refused (`common::proof_fixture` says why).
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "execlive");
+    // The mirror exists before anything mounts it, as it does for every slot
+    // nunki makes: a bind whose source is missing is created by the engine,
+    // empty and as root.
+    let mirror = nunki::git::SlotGit::open(&tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     std::fs::write(
         &file,
         format!(
@@ -443,21 +491,22 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: {proof_image}\n\
+             \x20   user: '{proof_user}'\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{PROOF_AT}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
-             \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-             git config --global --add safe.directory '*' && sleep 600\"]\n\
-             \x20   healthcheck:\n\
-             \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-             \x20     interval: 1s\n\
-             \x20     timeout: 2s\n\
-             \x20     retries: 60\n\
-             \x20     start_period: 1s\n\
+             \x20     - '{run_tmpfs}'\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",
             tree = tree.display(),
             tree_at = nunki::run::TREE_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
         ),
     )
     .unwrap();
@@ -494,20 +543,27 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
         "an uncommitted file must not reach the copy: {stray:?}"
     );
 
-    // The build cache survives a refresh; a stray left in the copy does not.
+    // The build cache the stack declares survives a refresh; a stray left in
+    // the copy does not, and neither does a path the project ignores and the
+    // stack does not declare.
     let seeded = say(
         &[
             "sh",
             "-c",
-            "mkdir -p cache && date > cache/warm && touch leftover",
+            "mkdir -p target scratch && date > target/warm && touch scratch/ignored leftover",
         ],
         On::Proof,
     );
     assert!(seeded.ok(), "{seeded:?}");
-    let kept = say(&["cat", "cache/warm"], On::Proof);
+    let kept = say(&["cat", "target/warm"], On::Proof);
     assert!(
         kept.ok() && !kept.stdout.trim().is_empty(),
-        "the ignored cache is warmed once per slot and kept (SPEC 4.4): {kept:?}"
+        "the declared cache is warmed once per mission and kept (SPEC 4.4): {kept:?}"
+    );
+    let ignored = say(&["ls", "scratch/ignored"], On::Proof);
+    assert!(
+        !ignored.ok(),
+        "an ignored path the stack does not declare is cleaned: {ignored:?}"
     );
     let leftover = say(&["ls", "leftover"], On::Proof);
     assert!(
@@ -524,4 +580,220 @@ fn live_a_proof_runs_on_the_commit_and_never_on_what_the_agent_left_behind() {
     assert_eq!(failed.status, 3);
 
     down.now().unwrap();
+}
+
+/// A slot whose tree holds one commit, and whose profile is written: what
+/// every door into the copy needs to get as far as the engine.
+fn committed_slot(root: &Path) -> (Project, Slot, String) {
+    let project = project(root);
+    let tree = root.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let profile = nunki::run::profile_path(&project, "one");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "services: {}\n").unwrap();
+    (
+        project,
+        Slot {
+            name: "one".into(),
+            tree,
+        },
+        head,
+    )
+}
+
+/// The services each `exec` the fake engine was asked for named, and
+/// whether its command works in the copy.
+fn execs(fake: &nunki::engine::fake::FakeEngine) -> Vec<(String, bool)> {
+    fake.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            nunki::engine::fake::Call::Exec(_, service, argv) => {
+                Some((service, argv.iter().any(|a| a.contains(PROOF_AT))))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every door that works in the clean copy of `HEAD` reaches the proof
+/// container, the only one that mounts it — `exec::run(On::Proof)`, the
+/// refreshes, and the lift before them — and `nunki exec --tree` still
+/// reaches the agent's, where the working tree is. A door into the copy that
+/// named the agent's service would refresh and run in an empty directory of
+/// the agent's image, which is not the copy.
+#[test]
+fn every_door_into_the_copy_reaches_the_proof_container_and_the_tree_the_agents() {
+    use nunki::compose::{AGENT_SERVICE, PROOF_SERVICE};
+    use nunki::engine::fake::{Call, FakeEngine};
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, head) = committed_slot(dir.path());
+    let up = || {
+        Arc::new(
+            FakeEngine::default()
+                .with_container(PROOF_SERVICE, "proof1234")
+                .with_container(AGENT_SERVICE, "agent1234"),
+        )
+    };
+
+    let doors: Vec<(&str, Arc<FakeEngine>)> = vec![
+        ("run on the copy", {
+            let fake = up();
+            exec::run(&project, &slot, fake.clone(), &["true".into()], On::Proof).unwrap();
+            fake
+        }),
+        ("refresh", {
+            let fake = up();
+            exec::refresh(&project, &slot, fake.clone()).unwrap();
+            fake
+        }),
+        ("refresh to a commit", {
+            let fake = up();
+            exec::refresh_to(&project, &slot, fake.clone(), "HEAD", &head).unwrap();
+            fake
+        }),
+    ];
+    for (door, fake) in doors {
+        let asked = execs(&fake);
+        assert!(!asked.is_empty(), "{door}: nothing ran");
+        assert!(
+            asked
+                .iter()
+                .all(|(service, in_copy)| *in_copy && service == PROOF_SERVICE),
+            "{door}: {asked:?}"
+        );
+        // The lift before it asks after the proof container, not the agent's.
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|c| matches!(c, Call::ContainerOf(_, s) if s == PROOF_SERVICE)),
+            "{door}: {:?}",
+            fake.calls()
+        );
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::ContainerOf(_, s) if s == AGENT_SERVICE)),
+            "{door}: {:?}",
+            fake.calls()
+        );
+    }
+
+    // `--tree`: the agent's container, on the tree, and nothing refreshed.
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Tree).unwrap();
+    let asked = execs(&fake);
+    assert_eq!(asked, vec![(AGENT_SERVICE.to_string(), false)]);
+    let Some(Call::Exec(_, _, argv)) = fake
+        .calls()
+        .into_iter()
+        .find(|c| matches!(c, Call::Exec(..)))
+    else {
+        unreachable!("asked above");
+    };
+    assert!(argv.contains(&nunki::run::TREE_AT.to_string()), "{argv:?}");
+}
+
+/// Which service a command on each tree runs in, said once.
+#[test]
+fn the_copy_is_the_proof_containers_and_the_tree_the_agents() {
+    assert_eq!(On::Proof.service(), nunki::compose::PROOF_SERVICE);
+    assert_eq!(On::Tree.service(), nunki::compose::AGENT_SERVICE);
+}
+
+/// The one spawner a campaign is launched, reached and stopped through
+/// names the proof container.
+#[test]
+fn a_campaign_is_spawned_in_the_proof_container() {
+    use nunki::harness::spawn::Spawner;
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, _) = committed_slot(dir.path());
+    let fake = Arc::new(
+        nunki::engine::fake::FakeEngine::default()
+            .with_liveness("proof1234", nunki::engine::Liveness::Running),
+    );
+    let spawner = exec::proof_spawner(&project, &slot.name, fake.clone()).unwrap();
+    // Asked whether a campaign is still there, it asks the proof container.
+    let _ = spawner.alive(&nunki::harness::spawn::Spawned {
+        pid: Some(57),
+        container: "proof1234".into(),
+    });
+    let asked = execs(&fake);
+    assert!(!asked.is_empty(), "{:?}", fake.calls());
+    assert!(
+        asked
+            .iter()
+            .all(|(service, _)| service == nunki::compose::PROOF_SERVICE),
+        "{asked:?}"
+    );
+}
+
+/// No process of an agent's run is left while a proof plays: before every
+/// door into the copy runs anything there, the agent's container is
+/// stopped and removed — the whole of its PID namespace with it, whatever
+/// process group a process left for. `--tree` runs in that container, and
+/// stops nothing.
+#[test]
+fn the_agents_container_is_stopped_before_any_proof_plays() {
+    use nunki::compose::{AGENT_SERVICE, PROOF_SERVICE};
+    use nunki::engine::fake::{Call, FakeEngine};
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot, head) = committed_slot(dir.path());
+    let up = || {
+        Arc::new(
+            FakeEngine::default()
+                .with_container(PROOF_SERVICE, "proof1234")
+                .with_container(AGENT_SERVICE, "agent1234"),
+        )
+    };
+    let stopped_then_played = |door: &str, fake: &FakeEngine| {
+        let calls = fake.calls();
+        let stop = calls
+            .iter()
+            .position(|c| matches!(c, Call::Stop(_, s) if s == &vec![AGENT_SERVICE.to_string()]))
+            .unwrap_or_else(|| panic!("{door}: the agent's container was not stopped: {calls:?}"));
+        let played = calls
+            .iter()
+            .position(|c| matches!(c, Call::Exec(_, s, _) if s == PROOF_SERVICE))
+            .unwrap_or_else(|| panic!("{door}: nothing played: {calls:?}"));
+        assert!(stop < played, "{door}: played before the stop: {calls:?}");
+        // Only the agent's: the proof's and the firewall's stay up.
+        assert!(
+            !calls.iter().any(|c| matches!(c, Call::Stop(_, s)
+                if s.iter().any(|s| s != AGENT_SERVICE))),
+            "{door}: {calls:?}"
+        );
+    };
+
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Proof).unwrap();
+    stopped_then_played("run on the copy", &fake);
+    let fake = up();
+    exec::refresh(&project, &slot, fake.clone()).unwrap();
+    stopped_then_played("refresh", &fake);
+    let fake = up();
+    exec::refresh_to(&project, &slot, fake.clone(), "HEAD", &head).unwrap();
+    stopped_then_played("refresh to a commit", &fake);
+
+    let fake = up();
+    exec::run(&project, &slot, fake.clone(), &["true".into()], On::Tree).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| matches!(c, Call::Stop(..))),
+        "{:?}",
+        fake.calls()
+    );
 }

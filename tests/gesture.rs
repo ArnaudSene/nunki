@@ -52,7 +52,11 @@ impl World {
         for d in ["locks", "missions", "state/missions", "profiles"] {
             std::fs::create_dir_all(hq_root.join(d)).unwrap();
         }
-        std::fs::write(hq_root.join("profiles/one.yml"), "services: {}\n").unwrap();
+        std::fs::write(
+            hq_root.join("profiles/one.yml"),
+            "services:\n  firewall: {}\n  agent: {}\n  proof: {}\n",
+        )
+        .unwrap();
         let project = Project::at(
             dir.path().join("repo"),
             Config {
@@ -699,4 +703,51 @@ fn a_hold_without_a_reason_is_refused_and_one_with_a_reason_carries_it() {
         "{}",
         status.line()
     );
+}
+
+/// A profile written before the proof container existed declares none, and
+/// the engine refuses a gesture naming a service its file does not hold: so
+/// the brake, the freeze and a launch's switch name the agent and its
+/// sidecar alone there — and never nothing, which Compose reads as every
+/// service of the project, its databases included.
+#[test]
+fn a_profile_from_before_the_proof_container_is_frozen_and_killed_without_it() {
+    let world = World::new(true);
+    let file = nunki::run::profile_path(&world.project, "one");
+    std::fs::write(&file, "services:\n  firewall: {}\n  agent: {}\n").unwrap();
+    let (engine, fake) = engine();
+    gesture::pause(&world.project, "m1", engine.clone()).unwrap();
+    gesture::kill(&world.project, "m1", engine).unwrap();
+    let pair = vec!["agent".to_string(), "firewall".to_string()];
+    assert_eq!(
+        fake.calls(),
+        vec![
+            Call::Pause("nunki-2ea1f0c6-one".into(), pair.clone()),
+            Call::Kill("nunki-2ea1f0c6-one".into(), pair)
+        ]
+    );
+
+    // Declaring nothing of nunki's own is not a reason to name nothing.
+    std::fs::write(&file, "services: {}\n").unwrap();
+    assert_eq!(nunki::run::services_in(&file), vec!["agent", "firewall"]);
+}
+
+/// A profile that cannot be read is given every service, so that the
+/// engine says what is wrong with it rather than a gesture quietly leaving
+/// the proof container running.
+#[test]
+fn a_profile_that_cannot_be_read_is_given_every_service() {
+    let world = World::new(true);
+    let file = nunki::run::profile_path(&world.project, "one");
+    std::fs::write(&file, "services: [unclosed\n").unwrap();
+    assert_eq!(
+        nunki::run::services_in(&file),
+        nunki::run::SERVICES.to_vec()
+    );
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        nunki::run::services_in(&file),
+        nunki::run::SERVICES.to_vec()
+    );
+    assert!(nunki::run::SERVICES.contains(&nunki::compose::PROOF_SERVICE));
 }

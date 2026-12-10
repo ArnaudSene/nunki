@@ -486,13 +486,23 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
         name: "one".into(),
         tree: world.tree.clone(),
     };
-    let volume = nunki::exec::proof_volume(&slot.name);
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
+    // The mirror exists before anything mounts it, as it does for every
+    // slot nunki makes: the proof container fetches the copy from it.
+    let mirror = nunki::git::SlotGit::open(&world.tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     let file = nunki::run::profile_path(&world.project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // `safe.directory` for the reason `tests/exec.rs` gives: the fixture
-    // runs as root so `apk` can install git, and on Linux git then refuses
-    // the mounted tree as "dubious ownership" (measured on the ubuntu
-    // runner); a real profile runs as the host's uid and is never asked.
+    // The proof run as the host's uid, as a real profile runs it: as root,
+    // the fetch from the host-owned mirror is refused
+    // (`common::proof_fixture` says why).
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     std::fs::write(
         &file,
         format!(
@@ -501,25 +511,28 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   tmpfs:\n\
+             \x20     - /run/nunki\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: {proof_image}\n\
+             \x20   user: '{proof_user}'\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{proof}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20     - {stack}/{battery}:{stack_at}/{battery}:ro\n\
              \x20     - {stack}/{campaign}:{stack_at}/{campaign}:ro\n\
              \x20     - {stack}/{security}:{stack_at}/{security}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
-             \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-             git config --global --add safe.directory '*' && sleep 600\"]\n\
-             \x20   healthcheck:\n\
-             \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-             \x20     interval: 1s\n\
-             \x20     timeout: 2s\n\
-             \x20     retries: 60\n\
-             \x20     start_period: 1s\n\
+             \x20     - '{run_tmpfs}'\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",
             tree = world.tree.display(),
             tree_at = nunki::run::TREE_AT,
             proof = nunki::exec::PROOF_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
             stack = stack.display(),
             stack_at = nunki::run::STACK_AT,
             battery = nunki::gate::BATTERY,
@@ -653,6 +666,10 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     // and a tree the agent is still writing is not a tree to judge.
     {
         use nunki::harness::spawn::{CommandSpec, Spawner};
+        // Lifted first, as a launch lifts the profile before a run: a gate
+        // before this one removed the agent's container, as every proof does
+        // (volet 1).
+        engine.up(&file, &compose_project).unwrap();
         let session = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
         let spawner = nunki::engine::spawn::ContainerSpawner::new(
             engine.clone(),
@@ -5508,6 +5525,10 @@ impl Campaigns {
         let engine = Arc::new(nunki::engine::local::LocalEngine::new(&[
             (nunki::exec::PROOF_AT, proof.as_path()),
             (nunki::run::TREE_AT, world.tree.as_path()),
+            (
+                nunki::exec::MIRROR_AT,
+                nunki::git::mirror_of(&world.tree).as_path(),
+            ),
             (nunki::engine::spawn::RUN_DIR, run.as_path()),
             (nunki::run::STACK_AT, fragment.as_path()),
         ]));

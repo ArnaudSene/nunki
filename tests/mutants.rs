@@ -855,15 +855,15 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         &profile,
         format!(
             "services:\n\
-             \x20 agent:\n\
+             \x20 proof:\n\
              \x20   image: debian:bookworm-slim\n\
              \x20   volumes:\n\
              \x20     - {out}:/work/out\n\
              \x20   tmpfs:\n\
-             \x20     - {run_dir}\n\
+             \x20     - '{run_tmpfs}'\n\
              \x20   command: [\"sleep\", \"600\"]\n",
             out = out.display(),
-            run_dir = nunki::engine::spawn::RUN_DIR,
+            run_tmpfs = common::proof_run_tmpfs(),
         ),
     )
     .unwrap();
@@ -881,7 +881,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         engine.clone(),
         profile.clone(),
         &compose_project,
-        nunki::compose::AGENT_SERVICE,
+        nunki::compose::PROOF_SERVICE,
     )
     .identified_by(fingerprint);
     let spawned = spawner
@@ -929,7 +929,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         .exec(
             &profile,
             &compose_project,
-            "agent",
+            nunki::compose::PROOF_SERVICE,
             &["sh".into(), "-c".into(), format!("kill -KILL {pid}")],
         )
         .unwrap();
@@ -958,7 +958,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
         .exec(
             &profile,
             &compose_project,
-            "agent",
+            nunki::compose::PROOF_SERVICE,
             &[
                 "sh".into(),
                 "-c".into(),
@@ -1060,14 +1060,24 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
         name: "mutlive".into(),
         tree: tree.clone(),
     };
-    let volume = nunki::exec::proof_volume(&slot.name);
+    let volume = nunki::run::proof_volume(&slot.name, "m1", "live");
+    // The mirror exists before anything mounts it, as it does for every
+    // slot nunki makes: the proof container fetches the copy from it.
+    let mirror = nunki::git::SlotGit::open(&tree)
+        .unwrap()
+        .mirror()
+        .to_path_buf();
     let file = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let script_at = format!("{}/{}", nunki::run::STACK_AT, mutants::SCRIPT);
-    // `safe.directory` for the reason `tests/exec.rs` gives: the fixture
-    // runs as root so `apk` can install git, and on Linux git then refuses
-    // the mounted tree as "dubious ownership" (measured on the ubuntu
-    // runner); a real profile runs as the host's uid and is never asked.
+    // The proof run as the host's uid, as a real profile runs it: as root,
+    // the fetch from the host-owned mirror is refused
+    // (`common::proof_fixture` says why).
+    let common::ProofFixture {
+        image: proof_image,
+        user: proof_user,
+        run_tmpfs,
+    } = common::proof_fixture();
     std::fs::write(
         &file,
         format!(
@@ -1076,23 +1086,24 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
              \x20   image: alpine:3.20\n\
              \x20   volumes:\n\
              \x20     - {tree}:{tree_at}\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
+             \x20 proof:\n\
+             \x20   image: {proof_image}\n\
+             \x20   user: '{proof_user}'\n\
+             \x20   volumes:\n\
              \x20     - {volume}:{proof}\n\
+             \x20     - {mirror}:{mirror_at}:ro\n\
              \x20     - {script}:{script_at}:ro\n\
              \x20   tmpfs:\n\
-             \x20     - /run/nunki\n\
-             \x20   command: [\"sh\", \"-c\", \"apk add --no-cache git > /dev/null && \
-             git config --global --add safe.directory '*' && sleep 600\"]\n\
-             \x20   healthcheck:\n\
-             \x20     test: [\"CMD-SHELL\", \"command -v git > /dev/null\"]\n\
-             \x20     interval: 1s\n\
-             \x20     timeout: 2s\n\
-             \x20     retries: 60\n\
-             \x20     start_period: 1s\n\
+             \x20     - '{run_tmpfs}'\n\
+             \x20   command: [\"sleep\", \"600\"]\n\
              volumes:\n\
              \x20 {volume}:\n",
             tree = tree.display(),
             tree_at = nunki::run::TREE_AT,
             proof = nunki::exec::PROOF_AT,
+            mirror = mirror.display(),
+            mirror_at = nunki::exec::MIRROR_AT,
             script = script.display(),
         ),
     )
@@ -7548,7 +7559,11 @@ fn in_flight_with(
 
     let profile = nunki::run::profile_path(project, &slot.name);
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    std::fs::write(&profile, "services: {}\n").unwrap();
+    std::fs::write(
+        &profile,
+        "services:\n  firewall: {}\n  agent: {}\n  proof: {}\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(mission).unwrap();
     let file = mission.join("mutants.log");
     std::fs::write(&file, log).unwrap();
@@ -7570,7 +7585,7 @@ fn in_flight_with(
     .unwrap();
     std::sync::Arc::new(
         engine
-            .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+            .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
             .with_liveness("cafe1234", liveness)
             .with_exec(ExecOutput {
                 status: 0,
@@ -7946,7 +7961,7 @@ fn ran(execs: &[Vec<String>], script: &str) -> Option<usize> {
 fn refreshed(execs: &[Vec<String>]) -> Option<usize> {
     execs.iter().position(|argv| {
         argv.iter()
-            .any(|a| a.contains("git reset --quiet --hard FETCH_HEAD"))
+            .any(|a| a.contains("transfer.fsckObjects=true fetch"))
     })
 }
 
@@ -8424,7 +8439,7 @@ fn a_campaign_called_off_resets_the_copy_and_says_so() {
             .with_exec_when("nunki-reaped", container_says("nunki-reaped 41"))
             .with_exec_when("nunki-left", container_says("nunki-left"))
             .with_exec_when(
-                "git fetch",
+                "transfer.fsckObjects=true fetch",
                 ExecOutput {
                     status: 128,
                     stdout: String::new(),
@@ -8510,7 +8525,7 @@ fn a_campaign_stopped_at_its_deadline_resets_the_copy_and_says_so() {
             .with_exec_when("nunki-reaped", container_says("nunki-reaped 41"))
             .with_exec_when("nunki-left", container_says("nunki-left"))
             .with_exec_when(
-                "git fetch",
+                "transfer.fsckObjects=true fetch",
                 ExecOutput {
                     status: 128,
                     stdout: String::new(),
@@ -8590,6 +8605,17 @@ fn a_profile_switch_forgets_the_campaign_only_once_its_container_is_removed() {
                 if services.iter().any(|s| s == nunki::compose::AGENT_SERVICE))),
         "the agent's container was not removed"
     );
+    // The campaign lives in the proof container, and it is the removal of
+    // that one which ends it.
+    assert!(
+        engine
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Stop(_, services)
+                if services.iter().any(|s| s == nunki::compose::PROOF_SERVICE))),
+        "the proof container was not removed: {:?}",
+        engine.calls()
+    );
     assert!(
         mutants::read_running(&project.hq_root, &slot.name)
             .unwrap()
@@ -8597,6 +8623,46 @@ fn a_profile_switch_forgets_the_campaign_only_once_its_container_is_removed() {
         "still filed once its container was removed"
     );
     assert_eq!(mutants::read(&mission).unwrap(), None);
+}
+
+/// A campaign in flight lives in the proof container, and everything that
+/// reaches it there — reading it back, asking whether it is still running,
+/// stopping it whole — asks that container and never the agent's
+/// ([`nunki::exec::proof_spawner`]). Asked in the agent's, a campaign
+/// still running would be read as gone, and its record dropped while it
+/// rewrites the copy.
+#[test]
+fn a_campaign_in_flight_is_reached_and_stopped_in_the_proof_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, slot) = context(dir.path());
+    let mission = dir.path().join("mission");
+    let engine = in_flight_left(
+        &project,
+        &slot,
+        &mission,
+        HALF_A_CAMPAIGN,
+        u32::MAX,
+        nunki::engine::Liveness::Running,
+        "nunki-run-running",
+        "nunki-left 57",
+    );
+
+    let _ = mutants::read_back(&project, &slot, engine.clone(), &mission);
+    let _ = mutants::end(&project, &slot, engine.clone());
+
+    let asked: Vec<String> = engine
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            nunki::engine::fake::Call::Exec(_, service, _) => Some(service),
+            _ => None,
+        })
+        .collect();
+    assert!(!asked.is_empty(), "{:?}", engine.calls());
+    assert!(
+        asked.iter().all(|s| s == nunki::compose::PROOF_SERVICE),
+        "{asked:?}"
+    );
 }
 
 /// A campaign whose script has ended is not over: what the script started —
@@ -9167,7 +9233,7 @@ fn tooling_over(
     let (project, slot) = rust_and_next(dir.path());
     let fake = std::sync::Arc::new(
         FakeEngine::default()
-            .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+            .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
             .with_exec_when(
                 "/work/stack-next/mutation.sh",
                 container_says("#!/bin/sh\n# nunki-tool-version: pnpm exec stryker --version"),
@@ -12055,7 +12121,7 @@ fn a_recheck_reads_in_the_clean_copy_which_stacks_look_everywhere() {
     ] {
         let fake = std::sync::Arc::new(
             FakeEngine::default()
-                .with_container(nunki::compose::AGENT_SERVICE, "cafe1234")
+                .with_container(nunki::compose::PROOF_SERVICE, "cafe1234")
                 .with_exec_when("/work/stack/mutation.sh", rust_says)
                 .with_exec_when("/work/stack-next/mutation.sh", next_says),
         );

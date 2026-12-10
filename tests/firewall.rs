@@ -139,6 +139,7 @@ fn live_the_firewall_holds() {
             .unwrap(),
         )),
         prober: None,
+        proof: None,
         start: None,
     };
 
@@ -330,6 +331,7 @@ fn live_a_declared_service_is_reachable_and_nothing_else_is() {
             .unwrap(),
         )),
         prober: None,
+        proof: None,
         start: None,
     };
 
@@ -564,6 +566,7 @@ fn role_plan(role: Role, slot: &str, tree: &Path, mission: &Path) -> Plan {
         perimeter,
         project_services: None,
         prober: None,
+        proof: None,
         start: None,
     }
 }
@@ -677,7 +680,7 @@ impl Drop for TakenDown<'_> {
 /// lifted on the very Compose project the coder's or the integrator's
 /// container was just running in, and it is that switch that must leave it
 /// a container without `PR.md` read-write. Played as `run::launch` plays it
-/// — the real engine's own `stop` of `run::SERVICES` from the file that is
+/// — the real engine's own `stop` of `run::services_in` of the file that is
 /// up, the next role's profile written to that same file, then the
 /// engine's `up` — and never its command lines retyped, so the test moves
 /// with them. `Docker::real()` honours `HQ_COMPOSE`.
@@ -766,7 +769,9 @@ fn live_the_security_agent_cannot_write_pr_md_after_a_role_switch_on_one_project
         }
 
         // The switch, as `run::launch` plays it.
-        engine.stop(&file, &project, &nunki::run::SERVICES).unwrap();
+        engine
+            .stop(&file, &project, &nunki::run::services_in(&file))
+            .unwrap();
         std::fs::write(&file, profile(after)).unwrap();
         // The previous role wrote VERDICT.json too: emptied, so what is in
         // it after is the next role's.

@@ -325,7 +325,7 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
 
     let names = nunki::slot::volumes_of(&project, &slot);
     assert!(
-        names.contains(&nunki::exec::proof_volume("one")),
+        names.contains(&nunki::exec::legacy_proof_volume("one")),
         "{names:?}"
     );
     assert!(
@@ -363,6 +363,8 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
             "/home/agent/.cargo/registry",
         ),
         nunki::run::writable_volume("one", "m2", "fedcba987654", "target"),
+        nunki::run::proof_volume("one", "gone", "89abcdef0123"),
+        nunki::run::proof_cache_volume("one", "m2", "fedcba987654", "/home/agent/.cargo/registry"),
     ] {
         assert!(nunki::slot::owns(&project, &slot, &key), "{key}");
     }
@@ -370,6 +372,8 @@ fn a_slots_volumes_are_known_without_a_profile_file() {
         "dbdata".to_string(),
         nunki::run::harness_volume("two", "m1", "0123abcd4567", nunki::harness::Role::Coder),
         "nunki-one-harnessed".to_string(),
+        nunki::run::proof_volume("two", "m1", "0123abcd4567"),
+        "nunki-one-proofed".to_string(),
     ] {
         assert!(!nunki::slot::owns(&project, &slot, &key), "{key}");
     }
@@ -401,7 +405,7 @@ fn resetting_takes_the_slots_containers_down_and_then_empties_its_caches() {
     let dir = tempfile::tempdir().unwrap();
     let project = repository(dir.path());
     let slot = add(&project, "one").unwrap();
-    let cache = nunki::exec::proof_volume("one");
+    let cache = nunki::exec::legacy_proof_volume("one");
     let harness = "nunki-one-harness".to_string();
     let engine = FakeEngine::default()
         .with_lifted(the_agent())
@@ -464,7 +468,7 @@ fn a_volume_reset_could_not_remove_is_said() {
     let dir = tempfile::tempdir().unwrap();
     let project = repository(dir.path());
     add(&project, "one").unwrap();
-    let cache = nunki::exec::proof_volume("one");
+    let cache = nunki::exec::legacy_proof_volume("one");
     let engine = FakeEngine::default().with_volume_held(&cache);
 
     let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
@@ -614,7 +618,7 @@ fn resetting_refuses_when_a_missions_state_cannot_be_read() {
     framed(&project, "m1");
     let store = nunki::state::Store::open(&project.hq_root).unwrap();
     let file = store.root().join("missions/m1.json");
-    let cache = nunki::exec::proof_volume("one");
+    let cache = nunki::exec::legacy_proof_volume("one");
 
     for unreadable in ["corrupt", "a directory"] {
         let _ = std::fs::remove_file(&file);
@@ -808,7 +812,7 @@ fn resetting_refuses_when_the_list_of_missions_cannot_be_read() {
     std::fs::write(slot.tree.join("half-written.rs"), "fn oops(").unwrap();
     running(&project, "m1");
     let missions = project.hq_root.join("missions");
-    let cache = nunki::exec::proof_volume("one");
+    let cache = nunki::exec::legacy_proof_volume("one");
 
     for unreadable in ["mode 000", "a file"] {
         match unreadable {
@@ -1426,10 +1430,21 @@ fn resetting_clears_the_volumes_of_a_mission_whose_folder_and_state_are_gone() {
             "/home/agent/.cargo/registry",
         ),
         nunki::run::writable_volume("one", "gone", "0123abcd4567", "target"),
+        // The proof's copy and cache of that mission, and the copy every
+        // nunki before the proof container kept per slot.
+        nunki::run::proof_volume("one", "gone", "0123abcd4567"),
+        nunki::run::proof_cache_volume(
+            "one",
+            "gone",
+            "0123abcd4567",
+            "/home/agent/.cargo/registry",
+        ),
+        nunki::exec::legacy_proof_volume("one"),
     ];
     let kept = [
         "dbdata".to_string(),
         nunki::run::harness_volume("two", "gone", "0123abcd4567", Role::Coder),
+        nunki::run::proof_volume("two", "gone", "0123abcd4567"),
         "someone-elses-volume".to_string(),
     ];
     let mut engine = FakeEngine::default();
@@ -1477,8 +1492,8 @@ fn resetting_removes_a_compose_volume_by_the_engines_name_and_knows_it_by_its_de
         .with_compose_volume(&format!("{prefix}{harness}"), &harness)
         .with_compose_volume(&format!("{prefix}dbdata"), "dbdata")
         .with_compose_volume(
-            &format!("{prefix}{}", nunki::exec::proof_volume("one")),
-            &nunki::exec::proof_volume("one"),
+            &format!("{prefix}{}", nunki::exec::legacy_proof_volume("one")),
+            &nunki::exec::legacy_proof_volume("one"),
         );
 
     let reset = nunki::slot::reset(&project, "one", &engine, false).unwrap();
@@ -1487,7 +1502,7 @@ fn resetting_removes_a_compose_volume_by_the_engines_name_and_knows_it_by_its_de
     removed.sort();
     let mut expected = vec![
         format!("{prefix}{harness}"),
-        format!("{prefix}{}", nunki::exec::proof_volume("one")),
+        format!("{prefix}{}", nunki::exec::legacy_proof_volume("one")),
     ];
     expected.sort();
     assert_eq!(removed, expected);
@@ -1523,7 +1538,7 @@ fn a_slot_reset_or_removed_forgets_which_engine_it_was_lifted_on() {
     };
 
     record("unix:///orbstack.sock");
-    let held = FakeEngine::default().with_volume_held(&nunki::exec::proof_volume("one"));
+    let held = FakeEngine::default().with_volume_held(&nunki::exec::legacy_proof_volume("one"));
     let reset = nunki::slot::reset(&project, "one", &held, false).unwrap();
     assert_eq!(reset.failed.len(), 1, "{:?}", reset.failed);
     assert_eq!(recorded(), 2);

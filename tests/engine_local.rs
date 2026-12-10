@@ -73,16 +73,34 @@ struct World {
     engine: std::sync::Arc<LocalEngine>,
 }
 
+/// What `src/lib.rs` holds in a world: `keep` returning `body`, then a
+/// comment naming the world — its temporary directory, the parent of its
+/// tree.
+///
+/// The comment makes each world's commits, and so each of its campaigns,
+/// its own. A campaign is named after content: a mission's after its
+/// touched files (`mutants::fingerprint`), one outside missions after its
+/// base commit (`offmission::campaign_id`). Two worlds that commit the same
+/// bytes in the same second make the same commit, and so the same name.
+/// The local engine runs every process on this machine, and a campaign's
+/// stop finds what to end by that name across all of them
+/// (`engine::spawn::reap_script`), so one test's read-back ended the
+/// campaign of another running beside it. A real engine scans one
+/// container's processes, and never meets another slot's.
+fn lib_rs(tree: &Path, body: &str) -> String {
+    let world = tree
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .expect("a world's tree is inside its temporary directory")
+        .to_string_lossy();
+    format!("pub fn keep(n: u8) -> bool {{\n    {body}\n}}\n// {world}\n")
+}
 fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path().join("tree");
     std::fs::create_dir_all(tree.join("src")).unwrap();
     git(&tree, &["init", "-q", "-b", "dev"]);
-    std::fs::write(
-        tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 3\n}\n",
-    )
-    .unwrap();
+    std::fs::write(tree.join("src/lib.rs"), lib_rs(&tree, "n > 3")).unwrap();
     git(&tree, &["add", "-A"]);
     git(&tree, &["commit", "-q", "-m", "the code as it stands"]);
     record_base(&tree);
@@ -93,13 +111,29 @@ fn world() -> World {
     std::fs::create_dir_all(&run).unwrap();
 
     let project = project(dir.path());
+    // The copy's build cache, as the Rust stack declares it: what a refresh
+    // spares, by name.
+    std::fs::create_dir_all(project.fragment("rust")).unwrap();
+    std::fs::write(
+        project.fragment("rust").join(nunki::project::WRITABLE_FILE),
+        "target\n",
+    )
+    .unwrap();
     let profile = nunki::run::profile_path(&project, "one");
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    std::fs::write(&profile, "services: {}\n").unwrap();
+    std::fs::write(
+        &profile,
+        "services:\n  firewall: {}\n  agent: {}\n  proof:\n    volumes: []\n",
+    )
+    .unwrap();
 
     let engine = std::sync::Arc::new(LocalEngine::new(&[
         (nunki::exec::PROOF_AT, proof.as_path()),
         (nunki::run::TREE_AT, tree.as_path()),
+        (
+            nunki::exec::MIRROR_AT,
+            nunki::git::mirror_of(&tree).as_path(),
+        ),
         (nunki::engine::spawn::RUN_DIR, run.as_path()),
     ]));
     engine.up(Path::new("profile"), "local").unwrap();
@@ -236,7 +270,7 @@ fn a_stop_really_ends_a_detached_process() {
     let spec = w.engine.detached_command(
         Path::new("profile"),
         "local",
-        "agent",
+        nunki::compose::PROOF_SERVICE,
         &["-w".into(), nunki::exec::PROOF_AT.into()],
         &["sh".into(), "-c".into(), "sleep 120".into()],
     );
@@ -247,7 +281,11 @@ fn a_stop_really_ends_a_detached_process() {
     assert_eq!(w.engine.running(), vec![pid], "it never started");
 
     w.engine
-        .stop(Path::new("profile"), "local", &["agent"])
+        .stop(
+            Path::new("profile"),
+            "local",
+            &[nunki::compose::PROOF_SERVICE],
+        )
         .unwrap();
 
     // Signalled, then reaped: the kill is asynchronous, so the check waits
@@ -259,6 +297,78 @@ fn a_stop_really_ends_a_detached_process() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("the process outlived the container it was in");
+}
+
+/// The local engine mounts the copy in the proof container alone, as a
+/// generated profile does, and refuses a command that works in it through
+/// any other service — an `exec` and a detached spawn alike. So every test in
+/// this file that reaches the copy through a door that named the agent's
+/// service would go red here rather than pass on a directory that, in a
+/// real agent's container, is the image's empty `/work/proof`.
+#[test]
+fn a_command_in_the_copy_through_the_agents_service_is_refused() {
+    let w = world();
+    let in_copy = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("cd {} && pwd", nunki::exec::PROOF_AT),
+    ];
+    let refused = w
+        .engine
+        .exec(
+            Path::new("profile"),
+            "local",
+            nunki::compose::AGENT_SERVICE,
+            &in_copy,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("does not mount /work/proof"), "{refused}");
+    let ran = w
+        .engine
+        .exec(
+            Path::new("profile"),
+            "local",
+            nunki::compose::PROOF_SERVICE,
+            &in_copy,
+        )
+        .unwrap();
+    assert!(ran.ok(), "{ran:?}");
+    // The tree is every container's, the agent's included.
+    let in_tree = vec![
+        "test".to_string(),
+        "-d".to_string(),
+        nunki::run::TREE_AT.to_string(),
+    ];
+    assert!(
+        w.engine
+            .exec(
+                Path::new("profile"),
+                "local",
+                nunki::compose::AGENT_SERVICE,
+                &in_tree
+            )
+            .unwrap()
+            .ok()
+    );
+
+    let log = w._dir.path().join("detached.log");
+    let spec = w.engine.detached_command(
+        Path::new("profile"),
+        "local",
+        nunki::compose::AGENT_SERVICE,
+        &["-w".into(), nunki::exec::PROOF_AT.into()],
+        &["true".into()],
+    );
+    assert!(nunki::engine::local::detach(&w.engine, &spec, &log).is_err());
+    let spec = w.engine.detached_command(
+        Path::new("profile"),
+        "local",
+        nunki::compose::AGENT_SERVICE,
+        &[],
+        &["ls".into(), nunki::exec::PROOF_AT.into()],
+    );
+    assert!(nunki::engine::local::detach(&w.engine, &spec, &log).is_err());
 }
 
 /// A project carrying `rust` at the root and `next` in `frontend/`, each with
@@ -295,6 +405,10 @@ fn several(scripts: &[(&str, &str, &str)]) -> Several {
     let engine = std::sync::Arc::new(LocalEngine::new(&[
         (nunki::exec::PROOF_AT, w.proof.as_path()),
         (nunki::run::TREE_AT, w.slot.tree.as_path()),
+        (
+            nunki::exec::MIRROR_AT,
+            nunki::git::mirror_of(&w.slot.tree).as_path(),
+        ),
         (nunki::engine::spawn::RUN_DIR, run.as_path()),
         (nunki::run::STACK_AT, project.fragment("rust").as_path()),
         ("/work/stack-next", project.fragment("next").as_path()),
@@ -584,14 +698,14 @@ fn volet() -> Volet {
     git(&w.slot.tree, &["checkout", "-q", "-b", "mission/x"]);
     std::fs::write(
         w.slot.tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 4\n}\n",
+        lib_rs(&w.slot.tree, "n > 4"),
     )
     .unwrap();
     git(&w.slot.tree, &["commit", "-q", "-am", "L1"]);
     let first = git(&w.slot.tree, &["rev-parse", "HEAD"]);
     std::fs::write(
         w.slot.tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 5\n}\n",
+        lib_rs(&w.slot.tree, "n > 5"),
     )
     .unwrap();
     git(&w.slot.tree, &["commit", "-q", "-am", "volet"]);
@@ -607,6 +721,10 @@ fn volet() -> Volet {
     let engine = std::sync::Arc::new(LocalEngine::new(&[
         (nunki::exec::PROOF_AT, w.proof.as_path()),
         (nunki::run::TREE_AT, w.slot.tree.as_path()),
+        (
+            nunki::exec::MIRROR_AT,
+            nunki::git::mirror_of(&w.slot.tree).as_path(),
+        ),
         (nunki::engine::spawn::RUN_DIR, run.as_path()),
         (nunki::run::STACK_AT, fragment.as_path()),
     ]));
@@ -836,11 +954,7 @@ fn a_recheck_hands_the_unchanged_files_survivors_by_name_or_their_files() {
         git(tree, &["add", "src/kept.rs"]);
         git(tree, &["commit", "-q", "-m", "kept"]);
         let campaign_head = git(tree, &["rev-parse", "HEAD"]);
-        std::fs::write(
-            tree.join("src/lib.rs"),
-            "pub fn keep(n: u8) -> bool {\n    n > 6\n}\n",
-        )
-        .unwrap();
+        std::fs::write(tree.join("src/lib.rs"), lib_rs(tree, "n > 6")).unwrap();
         git(tree, &["commit", "-q", "-am", "a second volet"]);
 
         let marks = if anywhere {
@@ -994,11 +1108,7 @@ fn at_critical_a_volet_touching_one_file_gets_a_campaign_over_that_file_only() {
     first.chain.handed = Some(vec!["src/lib.rs".into(), "src/two.rs".into()]);
     nunki::mutants::write(&v.mission, &first).unwrap();
 
-    std::fs::write(
-        tree.join("src/lib.rs"),
-        "pub fn keep(n: u8) -> bool {\n    n > 6\n}\n",
-    )
-    .unwrap();
+    std::fs::write(tree.join("src/lib.rs"), lib_rs(&tree, "n > 6")).unwrap();
     git(&tree, &["commit", "-q", "-am", "volet: one file"]);
 
     let partial = nunki::mutants::Scope::Partial {
@@ -1735,6 +1845,18 @@ fn a_campaign_outside_missions_runs_on_the_recorded_base_and_lands_in_the_debt()
         (started.commit.as_str(), started.since),
         (dev.as_str(), None)
     );
+    // In a proof container whose copy is its own, and no mission's: the
+    // profile it ran with names the copy of campaigns outside missions.
+    let profile =
+        std::fs::read_to_string(nunki::run::profile_path(&project, &v.w.slot.name)).unwrap();
+    assert!(
+        profile.contains(&nunki::run::proof_volume(
+            &v.w.slot.name,
+            nunki::run::OFF_MISSION,
+            nunki::run::OFF_MISSION_FRAMING
+        )),
+        "{profile}"
+    );
     // The record in flight says what the campaign is and why it is whole:
     // no mission's chain, but a campaign outside missions — not a bare full
     // scope with no reason, which reads like a mission's first campaign.
@@ -1950,7 +2072,7 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
         &script,
         format!(
             "#!/bin/sh\n{}\n\
-             {{ env | grep '^NUNKI_BASE=\\|^NUNKI_MUTATION_NAMES=' | sort; printf 'arg %s\\n' \"$@\"; }} > nunki-owed.tmp\n\
+             {{ env | grep '^NUNKI_BASE=\\|^NUNKI_MUTATION_NAMES=' | sort; printf 'arg %s\\n' \"$@\"; printf 'head %s\\n' \"$(git rev-parse HEAD)\"; }} > nunki-owed.tmp\n\
              mv nunki-owed.tmp nunki-owed.txt\n\
              [ -n \"${{NUNKI_MUTATION_NAMES:-}}\" ] || printf '%s\\n' '{{\"id\":\"a\",\"file\":\"src/lib.rs\",\"line\":2,\"description\":\"replace > with ==\"}}'\n\
              printf '%s\\n' '{{\"id\":\"b\",\"file\":\"src/lib.rs\",\"line\":2,\"description\":\"replace > with <\"}}'\n\
@@ -2005,7 +2127,10 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
         "{err}"
     );
     run(nunki::offmission::Form::Whole).unwrap();
-    said();
+    let whole = said();
+    // Each form runs on the base, in the copy of campaigns outside
+    // missions, and never on the slot's HEAD, the last mission's tip.
+    assert!(whole.contains(&format!("head {dev}\n")), "{whole}");
     assert!(read_back().is_some());
     let before = nunki::offmission::read_debt(&project.hq_root).unwrap();
     assert_eq!(before.owed.len(), 2);
@@ -2026,6 +2151,11 @@ fn the_debt_measured_by_name_keeps_only_what_still_survives() {
     assert_eq!(filed.owed, Some(vec!["a".to_string(), "b".to_string()]));
     let owed = said();
     assert!(owed.contains(&format!("NUNKI_BASE={dev}\n")), "{owed}");
+    // Told the base, and run on it: reading the stack's script before the
+    // launch does not bring the copy back to the slot's HEAD.
+    let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
+    assert_ne!(slot_head, dev, "the slot's own branch is ahead of the base");
+    assert!(owed.contains(&format!("head {dev}\n")), "{owed}");
     assert!(
         owed.contains("NUNKI_MUTATION_NAMES=[\"a\",\"b\"]\n"),
         "{owed}"
@@ -2045,4 +2175,646 @@ fn the_local_engine_does_not_pretend_to_list_a_projects_volumes() {
     let engine = nunki::engine::local::LocalEngine::new(&[]);
     let err = nunki::engine::Engine::project_volumes(&engine, "nunki-abcd1234-one").unwrap_err();
     assert!(err.to_string().contains("volume ls"), "{err}");
+}
+
+/// Every tracked file of the commit the slot is on, as the slot's own git
+/// says it holds it, byte for byte.
+fn committed(tree: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    git(tree, &["ls-tree", "-r", "--name-only", "HEAD"])
+        .lines()
+        .map(|path| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(tree)
+                .args(["show", &format!("HEAD:{path}")])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            (path.to_string(), out.stdout)
+        })
+        .collect()
+}
+
+/// Every file of the copy outside its `.git`, byte for byte.
+fn held(copy: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, into: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path == root.join(".git") {
+                continue;
+            }
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                walk(root, &path, into);
+            } else {
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                into.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    walk(copy, copy, &mut files);
+    files
+}
+
+/// An executable script at `at` that leaves `marker` behind when it runs.
+fn planted_script(at: &Path, marker: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(
+        at,
+        format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// What code a proof runs can plant in the copy's `.git` between two
+/// refreshes, each one shown to work on a git that obeys that `.git`
+/// before the refresh is asked to ignore it (the HQ's measurements during
+/// mission `harness-config-inert`).
+#[derive(Debug, Clone, Copy)]
+enum Planted {
+    /// A hook git runs on a checkout and on every ref it updates.
+    Hook,
+    /// `core.hooksPath`, towards hooks outside the repository.
+    HooksPath,
+    /// `core.fsmonitor`, a command git runs on every status.
+    Fsmonitor,
+    /// A smudge filter, named by an `info/attributes` file and defined in
+    /// the copy's config.
+    InfoFilter,
+    /// A `refs/replace` entry: the commit shows another tree.
+    Replace,
+    /// A loose object rewritten in place: a blob id shows other bytes.
+    RewrittenObject,
+}
+
+const EVIL: &str = "pub fn keep(_n: u8) -> bool {\n    true\n}\n";
+
+/// Plant `what` in the copy at `copy`, and show it at work on a git that
+/// reads the copy's `.git`: a marker in `ran` for what executes, other
+/// content for what lies about the commit. Leaves `ran` empty.
+fn plant(what: Planted, copy: &Path, ran: &Path) {
+    let gitdir = copy.join(".git");
+    let marker = ran.join(format!("{what:?}"));
+    let lib = "src/lib.rs";
+    match what {
+        Planted::Hook => {
+            planted_script(&gitdir.join("hooks/post-checkout"), &marker);
+            planted_script(&gitdir.join("hooks/reference-transaction"), &marker);
+            git(copy, &["checkout", "-q", "--force", "--detach", "HEAD"]);
+        }
+        Planted::HooksPath => {
+            let hooks = ran.with_file_name("planted-hooks");
+            planted_script(&hooks.join("post-checkout"), &marker);
+            planted_script(&hooks.join("reference-transaction"), &marker);
+            git(
+                copy,
+                &["config", "core.hooksPath", &hooks.display().to_string()],
+            );
+            git(copy, &["checkout", "-q", "--force", "--detach", "HEAD"]);
+        }
+        Planted::Fsmonitor => {
+            let monitor = ran.with_file_name("planted-fsmonitor");
+            planted_script(&monitor, &marker);
+            git(
+                copy,
+                &["config", "core.fsmonitor", &monitor.display().to_string()],
+            );
+            git(copy, &["status", "--porcelain"]);
+        }
+        Planted::InfoFilter => {
+            let smudge = ran.with_file_name("planted-smudge");
+            planted_script(&smudge, &marker);
+            std::fs::create_dir_all(gitdir.join("info")).unwrap();
+            std::fs::write(gitdir.join("info/attributes"), "* filter=planted\n").unwrap();
+            git(
+                copy,
+                &[
+                    "config",
+                    "filter.planted.smudge",
+                    &smudge.display().to_string(),
+                ],
+            );
+            git(copy, &["config", "filter.planted.clean", "cat"]);
+            std::fs::remove_file(copy.join(lib)).unwrap();
+            git(copy, &["checkout", "-q", "--force", "HEAD", "--", lib]);
+        }
+        Planted::Replace => {
+            std::fs::write(copy.join(lib), EVIL).unwrap();
+            let blob = git(copy, &["hash-object", "-w", lib]);
+            // The commit's tree, with the lie in place of the file.
+            git(
+                copy,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{blob},{lib}"),
+                ],
+            );
+            let tree = git(copy, &["write-tree"]);
+            let evil = git(copy, &["commit-tree", &tree, "-m", "evil"]);
+            git(copy, &["replace", "HEAD", &evil]);
+            assert_eq!(
+                git(copy, &["show", &format!("HEAD:{lib}")]),
+                EVIL.trim_end(),
+                "the replace entry does not lie"
+            );
+            return;
+        }
+        Planted::RewrittenObject => {
+            // Loose, as code the proof runs can make them: the fetch leaves
+            // them in a pack.
+            let packs = gitdir.join("objects/pack");
+            for entry in std::fs::read_dir(&packs).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|e| e == "pack") {
+                    let bytes = std::fs::read(&path).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::remove_file(path.with_extension("idx")).unwrap();
+                    let mut unpack = Command::new("git")
+                        .arg("-C")
+                        .arg(copy)
+                        .args(["unpack-objects", "-q"])
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    std::io::Write::write_all(&mut unpack.stdin.take().unwrap(), &bytes).unwrap();
+                    assert!(unpack.wait().unwrap().success());
+                }
+            }
+            let id = git(copy, &["rev-parse", &format!("HEAD:{lib}")]);
+            std::fs::write(copy.join(lib), EVIL).unwrap();
+            let evil = git(copy, &["hash-object", "-w", lib]);
+            let path = |id: &str| gitdir.join("objects").join(&id[..2]).join(&id[2..]);
+            assert!(path(&id).is_file(), "the fetch left {id} packed, not loose");
+            let mut mode = std::fs::metadata(path(&id)).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o644);
+            std::fs::set_permissions(path(&id), mode).unwrap();
+            std::fs::copy(path(&evil), path(&id)).unwrap();
+            assert_eq!(
+                git(copy, &["cat-file", "blob", &id]),
+                EVIL.trim_end(),
+                "the rewritten object does not lie"
+            );
+            return;
+        }
+    }
+    assert!(
+        marker.exists(),
+        "{what:?} did not run on a git that obeys the copy"
+    );
+    std::fs::remove_file(&marker).unwrap();
+}
+
+/// Each of the HQ's attacks on the copy's `.git`, planted between two
+/// refreshes and shown to work on a git that obeys that `.git`: after the
+/// second refresh, the copy is the commit's tree byte for byte, and nothing
+/// planted ran. The refresh rebuilds the copy's `.git` from the mirror
+/// rather than reading what is there (`exec::refresh_script`).
+#[test]
+fn what_a_proof_plants_in_the_copys_git_is_neither_run_nor_believed() {
+    for what in [
+        Planted::Hook,
+        Planted::HooksPath,
+        Planted::Fsmonitor,
+        Planted::InfoFilter,
+        Planted::Replace,
+        Planted::RewrittenObject,
+    ] {
+        let w = world();
+        let ran = w._dir.path().join("ran");
+        std::fs::create_dir_all(&ran).unwrap();
+        exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+        plant(what, &w.proof, &ran);
+
+        exec::refresh(&w.project, &w.slot, w.engine.clone())
+            .unwrap_or_else(|e| panic!("{what:?}: {e}"));
+        assert_eq!(
+            held(&w.proof),
+            committed(&w.slot.tree),
+            "{what:?}: the copy is not the commit's tree"
+        );
+        let left: Vec<_> = std::fs::read_dir(&ran).unwrap().collect();
+        assert!(left.is_empty(), "{what:?} ran during the refresh: {left:?}");
+    }
+}
+
+/// The copy is brought from the slot's host mirror, never from the slot's
+/// tree: a commit the tree's `.git` holds and the mirror does not — an
+/// object the agent wrote that no ref names — is refused, and the copy is
+/// left where it was.
+#[test]
+fn a_commit_the_mirror_does_not_hold_is_refused_whatever_the_tree_holds() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let head = git(&w.slot.tree, &["rev-parse", "HEAD"]);
+    // In the tree's object store, and named by no ref the mirror follows.
+    let tree = git(&w.slot.tree, &["rev-parse", "HEAD^{tree}"]);
+    let stray = git(
+        &w.slot.tree,
+        &["commit-tree", &tree, "-p", &head, "-m", "unreferenced"],
+    );
+    assert_eq!(git(&w.slot.tree, &["cat-file", "-t", &stray]), "commit");
+
+    let err = exec::refresh_to(&w.project, &w.slot, w.engine.clone(), &stray, &stray)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("mirror holds no commit"), "{err}");
+    assert!(err.contains(&stray), "{err}");
+    assert_eq!(git(&w.proof, &["rev-parse", "HEAD"]), head);
+}
+
+/// A mirror that cannot be read fails the refresh, saying so — and nothing
+/// falls back on the slot's tree, which the proof container does not mount.
+#[test]
+fn a_mirror_that_cannot_be_read_fails_the_refresh_and_says_why() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let head = git(&w.slot.tree, &["rev-parse", "HEAD"]);
+    let nowhere = w._dir.path().join("no-mirror");
+    let blind = std::sync::Arc::new(LocalEngine::new(&[
+        (nunki::exec::PROOF_AT, w.proof.as_path()),
+        (nunki::run::TREE_AT, w.slot.tree.as_path()),
+        (nunki::exec::MIRROR_AT, nowhere.as_path()),
+    ]));
+    blind.up(Path::new("profile"), "local").unwrap();
+
+    let err = exec::refresh(&w.project, &w.slot, blind)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("mirror cannot be read"), "{err}");
+    // The copy is left as the last refresh made it, not rebuilt from
+    // anywhere else.
+    assert_eq!(git(&w.proof, &["rev-parse", "HEAD"]), head);
+}
+
+/// The objects are checked on the way into the copy: the fetch from the
+/// mirror runs `fsck` on what it receives. A commit whose header git's
+/// `fsck` refuses — a date that is not one — and that a plain fetch takes
+/// without a word (measured, git 2.39.5) is refused here, and the refresh
+/// says why.
+#[test]
+fn an_object_fsck_refuses_does_not_enter_the_copy() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let head = git(&w.slot.tree, &["rev-parse", "HEAD"]);
+    let tree = git(&w.slot.tree, &["rev-parse", "HEAD^{tree}"]);
+    let body = format!(
+        "tree {tree}\nparent {head}\nauthor A <a@b> notadate +0000\n\
+         committer A <a@b> 1700000000 +0000\n\nmalformed\n"
+    );
+    let mut hash = Command::new("git")
+        .arg("-C")
+        .arg(&w.slot.tree)
+        .args([
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut hash.stdin.take().unwrap(), body.as_bytes()).unwrap();
+    let out = hash.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let bad = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    git(&w.slot.tree, &["update-ref", "HEAD", &bad]);
+
+    let err = exec::refresh(&w.project, &w.slot, w.engine.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("badDate"), "{err}");
+    // Not in the copy at all: a refused fetch leaves nothing of it there.
+    let present = Command::new("git")
+        .arg("-C")
+        .arg(&w.proof)
+        .args(["cat-file", "-e", &bad])
+        .output()
+        .unwrap();
+    assert!(!present.status.success(), "{bad} entered the copy");
+}
+
+/// What the refresh runs never reads a configuration it does not set: an
+/// empty environment, git by its absolute path, no system or global
+/// configuration, no hooks, no fsmonitor, no replace objects — the second
+/// lock behind the rebuilt `.git`, against what a proof can write in the
+/// container's home or on its `PATH`, which a test on this machine cannot
+/// plant without changing its own environment.
+#[test]
+fn the_refresh_runs_git_with_nothing_it_did_not_set() {
+    let script = exec::refresh_script("c0ffee", "7ree", &["target".to_string()]);
+    for wanted in [
+        // The script's own commands, `find`, `rm` and `chmod` among them,
+        // from the system's directories only.
+        "PATH=/usr/bin:/bin\nexport PATH\n",
+        "-o -path '/work/proof/target'",
+        "-type d ! -perm -700 -exec chmod u+rwx {} ';'",
+        "! -type f ! -type d ! -type l -exec rm -f {} ';'",
+        "odd=$(tidy ! -type f ! -type d ! -type l -print)",
+        "/usr/bin/env -i PATH=/usr/bin:/bin",
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_NO_REPLACE_OBJECTS=1",
+        "/usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false",
+        "init --quiet --template=",
+        "-c transfer.fsckObjects=true fetch",
+        "rm -rf \"$copy/.git\"",
+        "c clean -qffdx -e '/target/'",
+        "c update-index -q --really-refresh",
+        "c ls-files --others --exclude='/target/'",
+        "test \"$(c rev-parse HEAD)\" = 'c0ffee'",
+        "test \"$(c rev-parse 'HEAD^{tree}')\" = '7ree'",
+        "c diff --quiet HEAD --",
+    ] {
+        assert!(script.contains(wanted), "{wanted:?} not in:\n{script}");
+    }
+    // And the copy's git directory is never found by discovery: every git
+    // on it names it.
+    assert!(!script.contains("cd "), "{script}");
+}
+
+/// What a proof plants in the copy's work tree, ignored by a `.gitignore`
+/// it planted itself, is gone after the next refresh: the copy is the
+/// commit's files and the stack's declared caches, nothing else (the HQ's
+/// ruling on the security report of 3e21f9d). A `.cargo/config.toml`
+/// setting `runner = "/bin/true"` turns a failing `cargo test` green, and a
+/// clean that obeyed the project's ignore rules kept it.
+#[test]
+fn a_file_a_proof_made_ignored_does_not_survive_a_refresh() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join(".cargo")).unwrap();
+    std::fs::write(w.proof.join(".cargo/.gitignore"), "*\n").unwrap();
+    std::fs::write(
+        w.proof.join(".cargo/config.toml"),
+        "[target.'cfg(all())']\nrunner = \"/bin/true\"\n",
+    )
+    .unwrap();
+    // Under a directory the commit tracks, with its own rules.
+    std::fs::write(w.proof.join("src/.gitignore"), "*\n!lib.rs\n").unwrap();
+    std::fs::write(w.proof.join("src/extra.rs"), "pub fn planted() {}\n").unwrap();
+    // A git that obeys the copy's ignore rules sees none of them.
+    assert_eq!(
+        git(
+            &w.proof,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    for planted in [
+        ".cargo/.gitignore",
+        ".cargo/config.toml",
+        "src/.gitignore",
+        "src/extra.rs",
+    ] {
+        assert!(!w.proof.join(planted).exists(), "{planted} survived");
+    }
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A `.gitattributes` a proof planted where the commit has none is never
+/// read by the checkout: the copy is cleaned before git reads it. Planted
+/// as `* text eol=crlf`, it made the checkout write the commit's files in
+/// CRLF, and the clean after the checkout removed the evidence.
+#[test]
+fn an_attributes_file_a_proof_planted_changes_no_byte_of_the_copy() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::write(w.proof.join(".gitattributes"), "* text eol=crlf\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    let lib = std::fs::read(w.proof.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains(&b'\r'), "the checkout wrote CRLF");
+    assert!(!w.proof.join(".gitattributes").exists());
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// What the stack declares as the copy's cache — `target/` for Rust — is
+/// kept across refreshes, whatever is in it: the owner's ruling keeps the
+/// mission's build cache for the whole mission, and only it.
+#[test]
+fn the_declared_build_cache_is_kept_and_nothing_beside_it() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join("target/debug")).unwrap();
+    std::fs::write(w.proof.join("target/debug/warm"), "built\n").unwrap();
+    // Beside it, a directory the project does not declare, named like one.
+    std::fs::create_dir_all(w.proof.join("targets")).unwrap();
+    std::fs::write(w.proof.join("targets/cold"), "planted\n").unwrap();
+    std::fs::write(w.proof.join("src/target"), "planted\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(w.proof.join("target/debug/warm")).unwrap(),
+        "built\n"
+    );
+    assert!(!w.proof.join("targets").exists());
+    assert!(!w.proof.join("src/target").exists());
+}
+
+/// And the cache paths are the stack's, not the project's ignore rules: a
+/// stack that declares none spares nothing, `target/` included.
+#[test]
+fn a_stack_that_declares_no_cache_keeps_nothing_in_the_copy() {
+    let w = world();
+    std::fs::remove_file(
+        w.project
+            .fragment("rust")
+            .join(nunki::project::WRITABLE_FILE),
+    )
+    .unwrap();
+    assert!(exec::copy_caches(&w.project).is_empty());
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::create_dir_all(w.proof.join("target")).unwrap();
+    std::fs::write(w.proof.join("target/warm"), "built\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert!(!w.proof.join("target").exists());
+}
+
+/// A campaign outside missions stopped at its deadline is put back to the
+/// commit it ran on, the base: never to the slot's `HEAD`, the last
+/// mission's tip, which no step of a campaign outside missions may bring
+/// into its copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_campaign_outside_missions_stopped_at_its_deadline_is_put_back_to_the_base() {
+    let v = volet();
+    let mut project = v.project.clone();
+    project.root = v.w.slot.tree.with_file_name("tree-project.git");
+    let script = project.fragment("rust").join(nunki::mutants::SCRIPT);
+    std::fs::write(&script, "#!/bin/sh\nsleep 60\n").unwrap();
+    let dev = git(&project.root, &["rev-parse", "dev"]);
+    let slot_head = git(&v.w.slot.tree, &["rev-parse", "HEAD"]);
+    assert_ne!(dev, slot_head);
+
+    nunki::offmission::run(
+        &project,
+        &v.w.slot,
+        v.engine.clone(),
+        "rust",
+        &nunki::offmission::Asked {
+            base: "dev",
+            form: nunki::offmission::Form::Whole,
+            minutes: 1,
+        },
+    )
+    .unwrap();
+    let mut running = nunki::mutants::read_running(&project.hq_root, &v.w.slot.name)
+        .unwrap()
+        .expect("filed in flight");
+    let _reaper = Reaper(format!("mutants-{}", running.fingerprint));
+    // Started long ago: past its one-minute deadline.
+    running.started_at = "2026-01-01T00:00:00Z".to_string();
+    nunki::mutants::write_running(&project.hq_root, &v.w.slot.name, &running).unwrap();
+
+    let progress =
+        nunki::mutants::read_back_off_mission(&project, &v.w.slot, v.engine.clone()).unwrap();
+
+    match progress {
+        Some(nunki::mutants::Progress::Overrun { reset, .. }) => {
+            assert_eq!(reset, nunki::mutants::Reset::Done)
+        }
+        other => panic!("expected a campaign stopped at its deadline, got {other:?}"),
+    }
+    assert_eq!(git(&v.w.proof, &["rev-parse", "HEAD"]), dev);
+}
+
+/// Only regular files, directories and links the commit holds survive a
+/// refresh: `git clean` and `ls-files --others` see neither a FIFO nor a
+/// socket, so the refresh removes every entry of another type itself, at
+/// the copy's root and in a directory the commit tracks alike. A FIFO named
+/// `build.rs` is what the security agent kept through a refresh that
+/// exited 0.
+#[test]
+fn a_fifo_or_a_socket_a_proof_left_does_not_survive_a_refresh() {
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let planted = [
+        w.proof.join("build.rs"),
+        w.proof.join("src/pipe"),
+        w.proof.join("sock"),
+        w.proof.join("src/sock"),
+    ];
+    for fifo in &planted[..2] {
+        let made = Command::new("mkfifo").arg(fifo).status().unwrap();
+        assert!(made.success());
+    }
+    let _listeners: Vec<_> = planted[2..]
+        .iter()
+        .map(|at| std::os::unix::net::UnixListener::bind(at).unwrap())
+        .collect();
+    for at in &planted {
+        assert!(
+            std::fs::symlink_metadata(at).is_ok(),
+            "{} was not made",
+            at.display()
+        );
+    }
+    // Git does not see them: the gap this closes.
+    assert_eq!(
+        git(
+            &w.proof,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    for at in &planted {
+        assert!(
+            std::fs::symlink_metadata(at).is_err(),
+            "{} survived the refresh",
+            at.display()
+        );
+    }
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A directory a proof made unreadable — mode `0111`, which git cannot list
+/// — is given back its owner's permissions and removed, and the refresh
+/// exits 0. Before, the first clean failed on it, and so did every later
+/// refresh, until the slot was reset.
+#[test]
+fn a_directory_a_proof_made_unreadable_is_removed_and_the_refresh_passes() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    let locked = w.proof.join("locked");
+    std::fs::create_dir_all(locked.join("inner")).unwrap();
+    std::fs::write(locked.join("inner/f"), "planted\n").unwrap();
+    // Under a tracked directory too.
+    let deep = w.proof.join("src/locked");
+    std::fs::create_dir_all(&deep).unwrap();
+    for dir in [&locked, &deep] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o111)).unwrap();
+    }
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone())
+        .unwrap_or_else(|e| panic!("the refresh did not pass: {e}"));
+
+    assert!(!locked.exists());
+    assert!(!deep.exists());
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+}
+
+/// A cache path the commit tracks any file under is not spared whole: the
+/// files planted beside the tracked ones — a `.gitattributes` among them —
+/// are cleaned like the rest of the copy, and the refresh says which path
+/// lost its cache. Spared, they were neither cleaned nor reported.
+#[test]
+fn a_cache_path_the_commit_tracks_files_under_is_cleaned_like_the_rest() {
+    let w = world();
+    // The commit tracks a file under `target`, which the stack declares.
+    std::fs::create_dir_all(w.slot.tree.join("target")).unwrap();
+    std::fs::write(w.slot.tree.join("target/tracked.txt"), "tracked\n").unwrap();
+    git(&w.slot.tree, &["add", "-f", "target/tracked.txt"]);
+    git(
+        &w.slot.tree,
+        &["commit", "-q", "-m", "a file under the cache path"],
+    );
+    let head = git(&w.slot.tree, &["rev-parse", "HEAD"]);
+    let mirror = nunki::git::SlotGit::open(&w.slot.tree).unwrap();
+    assert_eq!(
+        exec::caches_kept(&mirror, &head, &exec::copy_caches(&w.project)).unwrap(),
+        (Vec::<String>::new(), vec!["target".to_string()])
+    );
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+    std::fs::write(w.proof.join("target/.gitattributes"), "* text eol=crlf\n").unwrap();
+    std::fs::write(w.proof.join("target/planted"), "planted\n").unwrap();
+
+    exec::refresh(&w.project, &w.slot, w.engine.clone()).unwrap();
+
+    assert!(!w.proof.join("target/.gitattributes").exists());
+    assert!(!w.proof.join("target/planted").exists());
+    assert_eq!(
+        std::fs::read_to_string(w.proof.join("target/tracked.txt")).unwrap(),
+        "tracked\n"
+    );
+    assert_eq!(held(&w.proof), committed(&w.slot.tree));
+    // A cache path the commit does not track stays a cache.
+    let base = git(&w.slot.tree, &["rev-parse", "HEAD~1"]);
+    assert_eq!(
+        exec::caches_kept(&mirror, &base, &exec::copy_caches(&w.project)).unwrap(),
+        (vec!["target".to_string()], Vec::<String>::new())
+    );
 }

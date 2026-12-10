@@ -1082,7 +1082,7 @@ pub const CACHE_FILES_AMBER: u64 = 250_000;
 /// hundred.
 pub const CACHE_GIB_AMBER: u64 = 50;
 
-/// What runs in the slot's agent container to measure the clean copy's
+/// What runs in the slot's proof container to measure the clean copy's
 /// cache: `none` when there is no `target/`, else its file count and its size
 /// in KiB. Read from the volume as it stands — no refresh, nothing lifted.
 pub fn cache_probe() -> String {
@@ -1099,7 +1099,7 @@ pub fn cache_probe() -> String {
 /// The line `nunki check --slot` gives the campaign copy's build cache: amber
 /// past [`CACHE_FILES_AMBER`] files or [`CACHE_GIB_AMBER`] GiB, a sign that
 /// the stack's `mutation.sh` does not clean what its mutants build — an older
-/// one, or a project's own. Measured in the slot's agent container when it is
+/// one, or a project's own. Measured in the slot's proof container when it is
 /// up; never lifted for this, so a slot that is down is not checked.
 pub fn campaign_cache(
     project: &Project,
@@ -1122,7 +1122,7 @@ pub fn campaign_cache(
         Ok(p) => p,
         Err(e) => return not_checked(e.to_string()),
     };
-    match engine.container_of(&file, &compose_project, crate::compose::AGENT_SERVICE) {
+    match engine.container_of(&file, &compose_project, crate::compose::PROOF_SERVICE) {
         Ok(Some(_)) => {}
         Ok(None) => {
             return not_checked(format!(
@@ -1135,7 +1135,7 @@ pub fn campaign_cache(
     let said = engine.exec(
         &file,
         &compose_project,
-        crate::compose::AGENT_SERVICE,
+        crate::compose::PROOF_SERVICE,
         &["sh".to_string(), "-c".to_string(), cache_probe()],
     );
     Check {

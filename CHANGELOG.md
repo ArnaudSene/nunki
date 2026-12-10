@@ -109,6 +109,45 @@ merged since the last one. `AGENTS.md`, under "Releases", says how.
   `nunki init --refresh` brings a project's script up to date, and its
   next campaign then runs full.
 
+### Security
+
+- **The clean copy of `HEAD` lives in a container no agent is in.** Every
+  slot's profile gains a `proof` service, beside `firewall` and `agent`:
+  the stack's image, your uid, no capability, in the firewall's network
+  namespace, with no harness, no token and no test credential in it. It is
+  the only container that mounts the copy, at `/work/proof`; no agent's
+  container does any more, whatever the role.
+  `nunki exec`, the battery, gate 8, `nunki mission gates`, the mutation
+  campaigns and `nunki check --slot`'s cache measure all run there; `nunki
+  exec --tree` still runs in the agent's container. Before, an agent could
+  write into the copy, or into its build cache, and the next gate replayed
+  its proof on what the agent left there.
+  - A project's services file may no longer name a service `proof`.
+  - A slot's profile is rewritten at the next launch. Until then, a gate
+    on a slot whose profile predates this release is still not played in
+    the agent's container: the engine is asked for the proof container,
+    which that profile does not hold.
+- **What the proof reads comes from nunki, not from an agent.**
+  - The copy is brought from the slot's host mirror, which nunki alone
+    writes, and never from the agent's tree, which the proof container no
+    longer mounts. A commit the mirror does not hold is refused, and a
+    mirror that cannot be read fails the refresh and says so.
+  - Every refresh throws the copy's `.git` away and builds a new one: the
+    one commit is fetched from the mirror with every object checked
+    (`fsck`), and git runs with an empty environment, no system or global
+    configuration, no hooks and no replace objects. A hook, a config key,
+    a `refs/replace` entry or an object rewritten in place, left in the
+    copy's `.git` by code a proof ran, is neither run nor believed. The
+    refresh then checks the copy's content, not only its commit id.
+  - The copy, its build cache, and the proof's own package caches belong to
+    one mission: `nunki-<slot>-proof.<mission>.<framing>`, and no agent's
+    container mounts them. The first gate of each mission builds cold.
+  - The volume every earlier nunki kept the copy in, `nunki-<slot>-proof`,
+    was written from agents' containers. No profile mounts it any more.
+    `nunki slot reset <slot>` removes it, along with the proof volumes of
+    missions whose folder is gone. A reset discards the slot's work in
+    progress, so run it on a slot no mission is using.
+
 ## [0.2.0] - 2026-11-04
 
 Gate 7 changes regime. A `standard` or `critical` mission owes one
