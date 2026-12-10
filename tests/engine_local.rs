@@ -1577,16 +1577,36 @@ fn launch_stand_in(
 /// Wait until `file` exists and is not empty, or panic.
 #[cfg(target_os = "linux")]
 fn until_written(file: &Path) {
-    for _ in 0..100 {
+    assert!(
+        grows_past(file, 0),
+        "the stand-in campaign never wrote {}",
+        file.display()
+    );
+}
+
+/// Whether `file` grows longer than `len` bytes within ten seconds.
+///
+/// Progress is waited for as a state, not for a fixed time. The stand-in's
+/// grandchild appends every 100 ms. On a busy CI runner, one append (a fork
+/// of `sleep`, then a write) can take longer than any short fixed window.
+/// A slow machine then only makes the answer come later; it does not change
+/// the answer. Ten seconds is a bound for a process that has stopped
+/// writing, not a time anyone expects to wait.
+#[cfg(target_os = "linux")]
+fn grows_past(file: &Path, len: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
         if std::fs::metadata(file)
-            .map(|m| m.len() > 0)
+            .map(|m| m.len() > len)
             .unwrap_or(false)
         {
-            return;
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("the stand-in campaign never wrote {}", file.display());
 }
 
 /// The stop every path shares ends the whole campaign, down to a grandchild
@@ -1717,11 +1737,11 @@ fn a_campaign_whose_script_was_killed_is_called_off_whole() {
             .unwrap()
             .success()
     );
-    // Its children are reparented and go on.
+    // Its children are reparented and go on: the grandchild writes again.
+    // That is waited for, not given a fixed window (`grows_past`).
     let before = std::fs::metadata(&grown).unwrap().len();
-    std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(
-        std::fs::metadata(&grown).unwrap().len() > before,
+        grows_past(&grown, before),
         "the stand-in's children did not outlive its script"
     );
     let mission = w._dir.path().join("mission");
