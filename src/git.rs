@@ -1744,42 +1744,84 @@ impl std::fmt::Display for Refusal {
 ///   directory: a FIFO would hang the git that opens it, and a link would
 ///   lead it out of the slot's `.git`.
 ///
-/// Refused, never filtered: a slot shaped otherwise is not read at all.
+/// Refused, never filtered: a slot shaped otherwise is not read at all. An
+/// entry git removed between the listing that named it and its own look
+/// ([`judged`]) is no shape at all, and is passed over.
 fn plain_object_store(objects: &Path) -> Result<(), Refusal> {
-    let shaped = |why: String| Refusal::Shaped(why);
+    // The store itself first: what is wrong with it is said as such, before
+    // anything is looked for inside it.
+    let mut stack = judged(objects, objects)?;
     for name in ["alternates", "http-alternates"] {
         let path = objects.join("info").join(name);
         if !absent(&std::fs::symlink_metadata(&path)) {
-            return Err(shaped(format!(
+            return Err(Refusal::Shaped(format!(
                 "{} exists: a slot borrows no other repository's objects",
                 path.display()
             )));
         }
     }
-    let mut stack = vec![objects.to_path_buf()];
     while let Some(path) = stack.pop() {
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| shaped(format!("{}: {e}", path.display())))?;
-        if meta.is_dir() {
-            let entries =
-                std::fs::read_dir(&path).map_err(|e| shaped(format!("{}: {e}", path.display())))?;
-            for entry in entries {
-                stack.push(
-                    entry
-                        .map_err(|e| shaped(format!("{}: {e}", path.display())))?
-                        .path(),
-                );
-            }
-        } else if !meta.is_file() {
-            // The store itself: removing it would leave the slot with no
-            // objects at all, which no reset recovers.
-            if path == objects {
-                return Err(shaped(Refusal::Planted(path).to_string()));
-            }
-            return Err(Refusal::Planted(path));
-        }
+        stack.extend(judged(objects, &path)?);
     }
     Ok(())
+}
+
+/// Judge one entry of the object store at `objects`, `path`, itself
+/// included: what it holds to judge next, nothing for a plain file, or why
+/// it is refused.
+///
+/// Git changes a slot's object store while the host reads it: its automatic
+/// maintenance takes `objects/maintenance.lock`, packs loose objects, and
+/// removes what it packed. An entry a listing named and that is gone when it
+/// is looked at, or a directory gone before its own listing, holds nothing
+/// left to judge, and is passed over. Only for what is inside the store:
+/// the store itself, absent, is a slot with no objects, and said as such.
+fn judged(objects: &Path, path: &Path) -> Result<Vec<PathBuf>, Refusal> {
+    let shaped = |e: std::io::Error| Refusal::Shaped(format!("{}: {e}", path.display()));
+    let meta = match std::fs::symlink_metadata(path) {
+        Err(e) if vanished(objects, path, &e) => return Ok(Vec::new()),
+        looked => looked.map_err(shaped)?,
+    };
+    if meta.is_dir() {
+        return listed(objects, path);
+    }
+    if path == objects {
+        // The store itself: removing it would leave the slot with no
+        // objects at all, which no reset recovers.
+        return Err(Refusal::Shaped(if meta.is_file() {
+            format!(
+                "{} is not a directory: a slot's object store is one",
+                path.display()
+            )
+        } else {
+            Refusal::Planted(path.to_path_buf()).to_string()
+        }));
+    }
+    if !meta.is_file() {
+        return Err(Refusal::Planted(path.to_path_buf()));
+    }
+    Ok(Vec::new())
+}
+
+/// The entries of the directory `path` of the object store at `objects`:
+/// none when git removed it after it was looked at and before it was
+/// listed, unless it is the store itself.
+fn listed(objects: &Path, path: &Path) -> Result<Vec<PathBuf>, Refusal> {
+    let shaped = |e: std::io::Error| Refusal::Shaped(format!("{}: {e}", path.display()));
+    let entries = match std::fs::read_dir(path) {
+        Err(e) if vanished(objects, path, &e) => return Ok(Vec::new()),
+        read => read.map_err(shaped)?,
+    };
+    entries
+        .map(|entry| entry.map(|e| e.path()).map_err(shaped))
+        .collect()
+}
+
+/// Whether `failed`, met on `path`, says only that the entry is no longer
+/// there: a `NotFound` on anything inside the store at `objects`. On the
+/// store itself it says the slot has none.
+fn vanished(objects: &Path, path: &Path, failed: &std::io::Error) -> bool {
+    path != objects && failed.kind() == std::io::ErrorKind::NotFound
 }
 /// Remove from the slot at `tree` every entry inside `.git/objects/` that is
 /// neither a file nor a directory — what [`GitError::Planted`] refuses — and
@@ -2671,6 +2713,120 @@ mod tests {
         assert!(
             why.contains("objects is neither a file nor a directory"),
             "{why}"
+        );
+    }
+
+    /// An entry a listing of the store named and git removed before it was
+    /// looked at — a file, or a directory gone before its own listing — is
+    /// nothing left to judge: passed over, never a slot shaped wrong.
+    #[test]
+    fn an_entry_gone_from_the_object_store_when_judged_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = dir.path().join("objects");
+        let loose = objects.join("ff");
+        std::fs::create_dir_all(&loose).unwrap();
+        let lock = objects.join("maintenance.lock");
+        std::fs::write(&lock, "").unwrap();
+        let object = loose.join("0".repeat(38));
+        std::fs::write(&object, "").unwrap();
+
+        let mut names = judged(&objects, &objects).unwrap();
+        names.sort();
+        assert_eq!(names, [loose.clone(), lock.clone()]);
+        assert_eq!(judged(&objects, &loose), Ok(vec![object.clone()]));
+        assert_eq!(judged(&objects, &lock), Ok(Vec::new()));
+
+        // Listed, then gone when looked at.
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(judged(&objects, &lock), Ok(Vec::new()));
+        // Looked at as a directory, then gone before its own listing.
+        std::fs::remove_file(&object).unwrap();
+        std::fs::remove_dir(&loose).unwrap();
+        assert_eq!(listed(&objects, &loose), Ok(Vec::new()));
+        assert_eq!(judged(&objects, &loose), Ok(Vec::new()));
+    }
+
+    /// The store itself, absent, is no entry that vanished: a slot with no
+    /// objects, refused naming the path, whichever look meets the absence;
+    /// and so is a file where the store should be.
+    #[test]
+    fn an_object_store_that_is_not_there_or_no_directory_is_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = dir.path().join("objects");
+        let named = |refused: Result<Vec<PathBuf>, Refusal>| match refused {
+            Err(Refusal::Shaped(why)) => {
+                assert!(why.contains(&objects.display().to_string()), "{why}");
+                assert!(why.contains("No such file"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        };
+        named(judged(&objects, &objects));
+        named(listed(&objects, &objects));
+        assert!(matches!(
+            plain_object_store(&objects),
+            Err(Refusal::Shaped(_))
+        ));
+
+        // A file where the store should be is no store either.
+        std::fs::write(&objects, "").unwrap();
+        let refused = Err(Refusal::Shaped(format!(
+            "{} is not a directory: a slot's object store is one",
+            objects.display()
+        )));
+        assert_eq!(judged(&objects, &objects), refused);
+        assert_eq!(plain_object_store(&objects), refused.map(|_| ()));
+    }
+
+    /// Git's maintenance takes and drops `objects/maintenance.lock`, and
+    /// removes loose objects' directories once it has packed them, while the
+    /// host walks the store: the walk stays a yes, however the two meet.
+    /// Supporting evidence, bounded to a second: the deterministic proof is
+    /// `an_entry_gone_from_the_object_store_when_judged_is_passed_over`.
+    #[test]
+    fn a_store_git_churns_while_it_is_walked_is_still_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = dir.path().join("objects");
+        std::fs::create_dir_all(objects.join("info")).unwrap();
+        std::fs::create_dir_all(objects.join("pack")).unwrap();
+        for n in 0..64 {
+            let loose = objects.join(format!("{n:02x}"));
+            std::fs::create_dir_all(&loose).unwrap();
+            std::fs::write(loose.join("0".repeat(38)), "").unwrap();
+        }
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let stop = stop.clone();
+            let objects = objects.clone();
+            std::thread::spawn(move || {
+                let lock = objects.join("maintenance.lock");
+                let loose = objects.join("ff");
+                let object = loose.join("0".repeat(38));
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::write(&lock, "");
+                    let _ = std::fs::create_dir(&loose);
+                    let _ = std::fs::write(&object, "");
+                    let _ = std::fs::remove_file(&lock);
+                    let _ = std::fs::remove_file(&object);
+                    let _ = std::fs::remove_dir(&loose);
+                }
+            })
+        };
+        let (mut walks, mut refused) = (0u32, Vec::new());
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            walks += 1;
+            if let Err(why) = plain_object_store(&objects) {
+                refused.push(why.to_string());
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert!(
+            refused.is_empty(),
+            "{} of {walks} walks refused, first: {}",
+            refused.len(),
+            refused[0]
         );
     }
 
