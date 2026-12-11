@@ -184,9 +184,21 @@ impl ContainerSpawner {
     /// leaves the variable unset in the container, not empty. Nor is it in
     /// the container's configuration, so `docker inspect` does not show it.
     ///
-    /// What this cannot do is keep it from the run's own processes: the
-    /// harness reads its token from its environment and from nowhere else,
-    /// so what it starts inherits it.
+    /// What this cannot do is keep it from the run's own processes. The
+    /// value is in the container's environment, as said above, and the
+    /// harness holds it. Whether what the harness starts inherits it is the
+    /// harness's doing, and it was measured once, narrowly: on 2026-12-02 an
+    /// HQ probe ran Claude Code 2.1.331 under
+    /// `--dangerously-skip-permissions` — not under nunki's own flags — and
+    /// the `bash` the harness started carried `ANTHROPIC_API_KEY` but not
+    /// `CLAUDE_CODE_OAUTH_TOKEN`: the subscription token was in the
+    /// harness's own `/proc/<pid>/environ` only, so a process reading its
+    /// own environment did not find it. Another version or other flags may
+    /// differ. Either way it stays readable by any process of the same uid
+    /// through the harness's `/proc/<pid>/environ`, which is how the code
+    /// under test can still read it: the conclusion does not change. SPEC
+    /// 4.3 still says the broader thing, that what the agent starts
+    /// inherits the token; that sentence is the owner's to narrow.
     pub fn passing_secret(mut self, name: &str, value: &str) -> Self {
         self.secrets.insert(name.to_string(), value.to_string());
         self
