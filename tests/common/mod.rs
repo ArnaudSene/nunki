@@ -308,8 +308,10 @@ pub fn proof_run_tmpfs() -> String {
 
 /// The helper every test uses to write a program it then runs. It lives in
 /// `src/testing/program.rs`, shared with the library's unit tests, which
-/// cannot reach `tests/`.
+/// cannot reach `tests/`. Not every binary that includes `common` writes a
+/// program, so it may go unused in one, as every helper here may.
 #[path = "../../src/testing/program.rs"]
+#[allow(dead_code)]
 mod program;
 #[cfg(unix)]
 #[allow(unused_imports)]

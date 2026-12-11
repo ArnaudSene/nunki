@@ -6,9 +6,6 @@
 //! in `tests/common/mod.rs`. `tests/` reaches into `src/` and never the other
 //! way round, and neither copy of the reasoning can drift from the other.
 
-use std::io::Write as _;
-use std::path::Path;
-
 /// Writes `body` to `path` and makes it executable (mode 0755), leaving no
 /// descriptor open for writing on that file in this process.
 ///
@@ -26,9 +23,9 @@ use std::path::Path;
 /// Every test that writes a program and then runs it, or has nunki or git
 /// run it, writes it through here.
 #[cfg(unix)]
-#[allow(dead_code)]
-pub fn write_program(path: impl AsRef<Path>, body: impl AsRef<[u8]>) {
+pub fn write_program(path: impl AsRef<std::path::Path>, body: impl AsRef<[u8]>) {
     let path = path.as_ref();
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     let mut cat = Command::new("/bin/sh")

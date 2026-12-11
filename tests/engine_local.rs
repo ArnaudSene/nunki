@@ -2825,6 +2825,7 @@ fn a_cache_path_the_commit_tracks_files_under_is_cleaned_like_the_rest() {
 /// A stand-in `mutation.sh` that takes a second, counts its runs in
 /// `counter`, and says it tried as many mutants as it has run campaigns: a
 /// campaign read back from its own process carries its own number.
+#[cfg(target_os = "linux")]
 fn counting_stand_in(counter: &Path) -> String {
     format!(
         "#!/bin/sh\n# nunki-tool-version: echo stand-in 1.0\n\
@@ -2836,6 +2837,7 @@ fn counting_stand_in(counter: &Path) -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
 impl Volet {
     /// Launch a campaign, `--again` when `again`, and read it until it is no
     /// longer running. Returns what the first reading after the launch said,
