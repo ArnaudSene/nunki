@@ -109,9 +109,10 @@ pub struct Outcome {
     /// is in flight**. Unplayed like any other, to a human; to the flow, the
     /// one obstacle `nunki` clears itself rather than a wall it must stop at.
     ///
-    /// A flag and not a sentence read back: [`Report::campaign_owed`] says
-    /// why — a flow that told the two apart by matching on a string would
-    /// start doing something else the day the string was reworded.
+    /// A flag and not a sentence read back: [`Report::verdict`] reads it to
+    /// tell [`Verdict::CampaignOwed`] from [`Verdict::Wall`] — a flow that
+    /// told the two apart by matching on a string would start doing
+    /// something else the day the string was reworded.
     pub waits_on_campaign: bool,
     /// Set when gate 7 could not be played **because the campaign on file
     /// stopped short** ([`crate::mutants::Stopped`]) and the HQ has to choose
@@ -188,7 +189,8 @@ impl Report {
     /// The first gate that is **red**: a verdict on the work, and the
     /// agent's to fix.
     ///
-    /// Told apart from [`Self::unplayed`] because the two ask different
+    /// Told apart from a gate nobody could play ([`Verdict::Wall`],
+    /// [`Verdict::CampaignOwed`]) because the two ask different
     /// things of the flow, even though neither is green. A red gate earns
     /// the agent a run. A gate nobody managed to play earns it nothing: it
     /// is the machine's or the HQ's, and sending an agent back at it asks

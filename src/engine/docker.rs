@@ -227,8 +227,8 @@ impl Docker {
 
     /// The engine's own CLI, as data. Pinned, the engine is on the command
     /// line, where a human reading a command nunki names sees it: `env -u
-    /// DOCKER_HOST docker --context <name> …` for a context, `docker --host
-    /// <address> …` for an address.
+    /// DOCKER_HOST docker --context <name> …` for a context,
+    /// `docker --host <address> …` for an address.
     fn engine_command(&self, args: &[&str]) -> CommandSpec {
         let mut words: Vec<String> = match &self.at {
             Some(Pin::Context { name, .. }) => vec![
