@@ -2,7 +2,7 @@
 //! mission header; SPEC 4.2, the services file and the generated file).
 //!
 //! Every YAML file `nunki` reads goes through [`from_str`], and its settings
-//! are written once, in [`options`]. They are not the library's defaults,
+//! are written once, in `options`. They are not the library's defaults,
 //! and each of them is what keeps a file `nunki` accepted yesterday reading
 //! to the same thing today, or being refused — never to something else:
 //!
@@ -22,7 +22,7 @@
 //!
 //! Every YAML file `nunki` writes — the generated Compose file, the mission
 //! header — goes through [`to_string`], whose one setting is in
-//! [`write_options`]: every string is quoted, so that what nunki writes is
+//! `write_options`: every string is quoted, so that what nunki writes is
 //! read as written by any reader, Compose's included.
 //!
 //! A clippy rule (`clippy.toml`) refuses every other call to a

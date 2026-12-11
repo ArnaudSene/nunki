@@ -1077,7 +1077,7 @@ impl SlotGit {
     /// old directory is set aside first and removed once the new one stands.
     /// An agent can leave a directory there its owner cannot write
     /// (`chmod 0500`), so the owner is given write permission on every
-    /// directory of it first, following no link ([`remove_set_aside`]). What
+    /// directory of it first, following no link (`remove_set_aside`). What
     /// still cannot be removed is returned, not raised: the new directory is
     /// in place and nothing reads the old one. Every `<slot>.old-*` and
     /// `<slot>.gitdir-*` an earlier handover left beside the mirror is

@@ -98,6 +98,17 @@ jobs:
       - name: Clippy, warnings included
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      - name: Documentation, warnings included
+        # Private items too: a link that leads nowhere is as wrong in a
+        # private item's doc as in a public one's, and this mode reports
+        # every warning the default one does. Measured on `dev` at b33288a,
+        # before they were fixed: 28 warnings by default, and the same 28
+        # plus 2 with private items. On both runners, because an item under
+        # one platform's `cfg` is documented on that platform alone.
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --all-features --document-private-items
+
       - name: Tests
         # The `#[ignore]`d ones stay out here and are played by the job
         # below, where there is an engine to play them with.

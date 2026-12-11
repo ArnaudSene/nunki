@@ -77,7 +77,7 @@ pub struct Push<'a> {
     /// The branch it lands on, on the forge.
     pub branch: &'a str,
     pub token: &'a Token,
-    /// The environment nunki was started with, of which only [`INHERITED`]
+    /// The environment nunki was started with, of which only `INHERITED`
     /// is kept.
     pub inherited: &'a [(OsString, OsString)],
 }
@@ -129,7 +129,7 @@ pub fn config_args(base: &str) -> Vec<String> {
     .collect()
 }
 
-/// The push's whole environment: [`INHERITED`] from `inherited`, then what
+/// The push's whole environment: `INHERITED` from `inherited`, then what
 /// closes every other source of a credential or a configuration. `home` is
 /// the scratch directory, empty: curl looks for `.netrc` there, and finds
 /// none — and an unset `HOME` would send it to the account's home directory.

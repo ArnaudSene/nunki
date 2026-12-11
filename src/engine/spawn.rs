@@ -52,7 +52,7 @@ const REAPED: &str = "nunki-reaped";
 /// `TERM` first, and `KILL` for what is left a few seconds later — again,
 /// until none is left or a few rounds have passed, since a process killed is
 /// not gone at once, and one that ignored `TERM` may have started another
-/// meanwhile. It prints [`REAPED`] and the pids it signalled first.
+/// meanwhile. It prints `REAPED` and the pids it signalled first.
 ///
 /// Read out of `/proc/<pid>/environ`, with nothing but a POSIX shell, `tr`
 /// and `grep`: no `pkill` or `ps`, which an image need not ship. A process
@@ -103,7 +103,7 @@ fn mine(run: &str) -> String {
 }
 
 /// The shell that says what still carries `NUNKI_RUN=<run>`, and stops
-/// nothing: [`LEFT`] and the pids, on one line. It reads the way
+/// nothing: `LEFT` and the pids, on one line. It reads the way
 /// [`reap_script`] reads, so a zombie — whose environment is empty — is not
 /// counted: it runs nothing, and it is gone once its parent reaps it.
 ///

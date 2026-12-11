@@ -925,7 +925,7 @@ fn gone(survivor: &Survivor) -> String {
 }
 
 /// Whether the registry still holds the entry the proposal on `survivor`
-/// came from, as it was when the proposal was made ([`proposed_from`]):
+/// came from, as it was when the proposal was made (`proposed_from`):
 /// only such a proposal can be ratified ([`ratified_owed`]).
 pub fn holds(registry: &Registry, survivor: &Survivor) -> bool {
     registry.entries.iter().any(|e| proposed_from(e, survivor))

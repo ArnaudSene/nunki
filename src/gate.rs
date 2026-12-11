@@ -109,9 +109,10 @@ pub struct Outcome {
     /// is in flight**. Unplayed like any other, to a human; to the flow, the
     /// one obstacle `nunki` clears itself rather than a wall it must stop at.
     ///
-    /// A flag and not a sentence read back: [`Report::campaign_owed`] says
-    /// why — a flow that told the two apart by matching on a string would
-    /// start doing something else the day the string was reworded.
+    /// A flag and not a sentence read back: [`Report::verdict`] reads it to
+    /// tell [`Verdict::CampaignOwed`] from [`Verdict::Wall`] — a flow that
+    /// told the two apart by matching on a string would start doing
+    /// something else the day the string was reworded.
     pub waits_on_campaign: bool,
     /// Set when gate 7 could not be played **because the campaign on file
     /// stopped short** ([`crate::mutants::Stopped`]) and the HQ has to choose
@@ -188,7 +189,8 @@ impl Report {
     /// The first gate that is **red**: a verdict on the work, and the
     /// agent's to fix.
     ///
-    /// Told apart from [`Self::unplayed`] because the two ask different
+    /// Told apart from a gate nobody could play ([`Verdict::Wall`],
+    /// [`Verdict::CampaignOwed`]) because the two ask different
     /// things of the flow, even though neither is green. A red gate earns
     /// the agent a run. A gate nobody managed to play earns it nothing: it
     /// is the machine's or the HQ's, and sending an agent back at it asks
@@ -555,7 +557,7 @@ fn base_ref(tree: &Path, base: &str) -> Result<Rev, GateError> {
 /// A commit and never a name, for the reason gate 8 gives: the clean copy of
 /// `HEAD` is a detached clone that carries no branch, so a name resolves to
 /// nothing there. The fork point is an ancestor of `HEAD`, so it is in the
-/// copy by construction. The base is read through [`base_ref`], like every
+/// copy by construction. The base is read through `base_ref`, like every
 /// other gate reads it.
 pub fn fork_point(tree: &Path, base: &str) -> Result<String, GateError> {
     let named = base_ref(tree, base)?;
@@ -810,14 +812,14 @@ fn touched(tree: &Path, base: &Rev) -> Result<Touched, GateError> {
 /// base — the one function anything outside this module should ask.
 ///
 /// A name has two readings in a slot, `dev` and `origin/dev`, and they differ
-/// from the second mission onwards ([`base_ref`] says why). Gate 4 and gate 7
+/// from the second mission onwards (`base_ref` says why). Gate 4 and gate 7
 /// resolve it; the campaign's launcher passed the raw name, so the two
 /// computed different sets of the same thing.
 ///
 /// When the launcher and the gate computed the touched set separately, their
 /// fingerprints could disagree, and gate 7 kept asking for a campaign that
 /// had just run: gate 7 asks for a campaign, the campaign runs, gate 7 says it
-/// ran on other content, and round again. The comment on [`touched`] already
+/// ran on other content, and round again. The comment on `touched` already
 /// names this hazard for gates 4 and 7: "computing it twice in two ways is
 /// how the two gates would come to disagree" — and it holds for any third
 /// caller too.

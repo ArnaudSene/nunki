@@ -51,7 +51,7 @@ pub enum SlotError {
         count: usize,
         repository: String,
         /// What a reset removed from the object store before it refused
-        /// ([`unplanted_said`]): empty when it removed nothing, and for `rm`.
+        /// (`unplanted_said`): empty when it removed nothing, and for `rm`.
         removed: String,
     },
     #[error("slot {0:?} has uncommitted work; commit it or discard it first")]
@@ -454,7 +454,7 @@ pub enum RebuildError {
 /// anything in the tree is read**, the engine is asked which containers of
 /// the slot's Compose project, and of the one `nunki check --slot` lifts for
 /// it, are up, and what each mounts. One with a writable mount landing on
-/// the tree's path in the container ([`writes_the_tree`]) refuses the
+/// the tree's path in the container (`writes_the_tree`) refuses the
 /// rebuild: a process in it can swap a link in between the resolution of a
 /// version source and its read. That is asked of the engine and not of a
 /// run's log: a run's container outlives the run until the slot's next

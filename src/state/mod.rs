@@ -115,7 +115,7 @@ pub struct MissionState {
     /// verdict"; 4.3). Every cut — the account's window, a harness that
     /// failed and is waited out, a container lost — reaches the flow as a
     /// run that ended for a cause that is not the mission's, so this is
-    /// written by [`Store::transition`] on that event, and forgotten by any
+    /// written by `Store::transition` on that event, and forgotten by any
     /// other transition.
     ///
     /// What [`MissionState::continues`] reads: the next launch on this stage

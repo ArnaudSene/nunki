@@ -61,7 +61,7 @@ impl GitHub {
 /// (`git@github.com:o/r.git`), `ssh://` and `https://` alike.
 ///
 /// The host is read from the remote's syntax ([`super::remote::address`])
-/// and must be one of [`HOSTS`] exactly: a host that merely holds
+/// and must be one of `HOSTS` exactly: a host that merely holds
 /// `github.com` somewhere (`notgithub.com`, `github.com.example.org`, a
 /// path segment) is not GitHub, and the push is refused.
 pub fn repo_of_remote(remote: &str) -> Option<Repo> {
