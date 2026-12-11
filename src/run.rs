@@ -2198,7 +2198,7 @@ fn volumes(
 }
 
 /// The volume the harness keeps its state in, for one mission and one role
-/// ([`volumes`]). It holds the sessions, so the role's next run of the
+/// (`volumes`). It holds the sessions, so the role's next run of the
 /// mission resumes (SPEC 4.3), and whatever else the harness writes in its
 /// config directory.
 ///
@@ -2217,7 +2217,7 @@ pub fn harness_volume(slot: &str, mission: &str, framing: &str, role: Role) -> S
 /// one mission. Named per profile, not per slot: SPEC 4.2 says "montés comme
 /// volumes propres au profil", and a `target/` shared with the coder's would
 /// hand the security agent a build tree it is meant to attack from the
-/// outside. Per mission too ([`volumes`]): a build tree another mission's
+/// outside. Per mission too (`volumes`): a build tree another mission's
 /// code wrote is not this mission's to run.
 pub fn writable_volume(slot: &str, mission: &str, framing: &str, path: &str) -> String {
     format!(
@@ -2229,7 +2229,7 @@ pub fn writable_volume(slot: &str, mission: &str, framing: &str, path: &str) -> 
 }
 
 /// The volume a declared cache is kept in, for one mission and one role
-/// ([`volumes`]). It is named after its path, so that two caches of one
+/// (`volumes`). It is named after its path, so that two caches of one
 /// stack cannot collide.
 pub fn cache_volume(slot: &str, mission: &str, framing: &str, role: Role, path: &str) -> String {
     format!(

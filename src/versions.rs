@@ -234,13 +234,13 @@ impl Pin {
 /// `engines.node`.
 ///
 /// For a required argument a version must also not name a channel that
-/// moves ([`moving_channel`]): `stable`, `lts` or `latest`, with or without a
+/// moves (`moving_channel`): `stable`, `lts` or `latest`, with or without a
 /// host triple after them, are refused the way a range is, so the next
 /// source is tried.
 ///
 /// A source that leads outside `tree` gives nothing (SPEC 4.2): the tree is
 /// one the agents write, and a link in it must not make the host read, or
-/// print, a file of its own ([`inside`]).
+/// print, a file of its own (`inside`).
 pub fn resolve(tree: &Path, root: &Path, versions: &Versions) -> Vec<Pin> {
     // Resolved once, the way each source is: a tree reached through a link
     // (`/tmp` on macOS) must still hold the files resolved inside it.
@@ -359,7 +359,7 @@ pub fn pinned(pins: &[Pin]) -> BTreeMap<String, String> {
 }
 
 /// The label's value: `ARG=value` pairs, `;`-separated. A version never holds
-/// either character — [`exact`] refuses them.
+/// either character — `exact` refuses them.
 pub fn label(pinned: &BTreeMap<String, String>) -> String {
     pinned
         .iter()

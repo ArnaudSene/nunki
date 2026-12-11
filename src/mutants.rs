@@ -3232,7 +3232,7 @@ pub struct RecheckPlan {
 ///
 /// A survivor named is never dropped by a sample, which would read as one
 /// the recheck killed: the recheck runs at the fraction of the measure it
-/// continues ([`fraction`]; [`record`] refuses another), and a mutant of a
+/// continues ([`fraction`]; `record` refuses another), and a mutant of a
 /// file unchanged since keeps the key the sample is drawn by — its file and
 /// its description — so it is in the recheck's sample as it was in that one.
 pub fn recheck_plan(
@@ -4470,7 +4470,7 @@ fn names_json(names: &[String]) -> String {
 /// that stack's script reads in [`NAMES_ENV`] — or why there is none.
 ///
 /// A project's one stack names a survivor by its id. Of several, the stack
-/// whose directory holds its file ([`owner`]) names it by its id without the
+/// whose directory holds its file (`owner`) names it by its id without the
 /// stack's name, which [`several_campaigns`] puts before it: a survivor
 /// recorded otherwise — while the project carried one stack — has no name
 /// that stack's tool would know. Either way, the stack's script must say it

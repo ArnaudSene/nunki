@@ -34,7 +34,7 @@ use crate::slot::Slot;
 pub const PROOF_AT: &str = "/work/proof";
 
 /// Where the slot's host mirror is mounted, read-only, in every proof
-/// container: what the copy is brought from ([`refresh_at`]).
+/// container: what the copy is brought from (`refresh_at`).
 pub const MIRROR_AT: &str = "/nunki/mirror";
 
 /// The volume every `nunki` before the proof container kept the copy in,
@@ -182,7 +182,7 @@ pub fn proof_spawner(
 ///
 /// Everything else [`run`] holds still holds: the profile is lifted if it
 /// is down, a campaign in flight is not disturbed, and no process of an
-/// agent's run is left beside it ([`before_a_proof`]).
+/// agent's run is left beside it (`before_a_proof`).
 pub fn read_in_proof(
     project: &Project,
     slot: &Slot,
@@ -280,7 +280,7 @@ fn refuse_under_a_campaign(project: &Project, slot: &Slot) -> Result<(), ExecErr
 }
 
 /// Bring the slot's copy of `HEAD` up to the commit the slot is on, from its
-/// host mirror ([`refresh_at`]), creating it the first time. Public because
+/// host mirror (`refresh_at`), creating it the first time. Public because
 /// a caller that launches something **detached** in the copy — a mutation
 /// campaign (SPEC 4.4, gate 7) — has to refresh it first and then spawn,
 /// rather than go through [`run`], which waits.
@@ -499,7 +499,7 @@ fn refresh_at(
     }
 }
 
-/// The script [`refresh_at`] runs in the proof container: the copy's `.git`
+/// The script `refresh_at` runs in the proof container: the copy's `.git`
 /// rebuilt, `commit` fetched from the mirror into it and checked out, and its
 /// tree checked to be `content`. `spared` are the cache paths the copy keeps
 /// ([`caches_kept`]). Public so that a test can read what is run without a
