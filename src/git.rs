@@ -81,6 +81,20 @@ pub enum GitError {
          slot and will not; repair or recreate it (`nunki slot rm`, then `nunki slot add`)"
     )]
     Unreadable { tree: String, why: String },
+    /// A slot whose refs git kept moving while the host read them: every
+    /// read met a ref packed, deleted or written under it. Not a slot
+    /// shaped wrong — nothing is known about it either way (SPEC 4.2: the
+    /// host reads a slot's `.git` as files, while the agent's git runs).
+    #[error(
+        "the slot at {tree} kept changing while nunki read its refs: {tries} reads, none on a \
+         stable view (the last: {why}). Nothing says the slot is wrong; its git was busy, \
+         packing or moving refs. Run the command again once git is done in that slot"
+    )]
+    Unsettled {
+        tree: String,
+        tries: u32,
+        why: String,
+    },
     /// A slot whose commit, or the index `nunki` built of it, holds a gitlink
     /// (mode 160000): a submodule. `nunki` slots do not support them: a git
     /// with the slot's tree as work tree would start another git in the
@@ -2218,70 +2232,155 @@ impl Refs {
 /// from a slot exactly the refs it names (security round 2).
 const MIRRORED: [&str; 2] = ["refs/heads/", "refs/remotes/"];
 
+/// How many times the refs of a slot are read before the read says it never
+/// got a stable view ([`GitError::Unsettled`]). Git moves a ref in a few
+/// file operations — a lock written and renamed, a `packed-refs` rewritten
+/// and a loose file removed — so a read that met one meets it again only
+/// under a git that never stops.
+const REF_READS: u32 = 8;
+
 /// Read a slot's refs from its files, the way git stores them in a clone:
-/// `HEAD`, `packed-refs`, then the loose refs, which win.
+/// `HEAD`, the loose refs, then `packed-refs`, under the loose ones.
+///
+/// Git may be moving them meanwhile: `pack-refs` writes a new `packed-refs`
+/// then removes the loose files it packed, and a ref deleted and made again
+/// leaves `packed-refs` rewritten and a loose file written. The loose refs
+/// are read first, as git reads them, so that a ref packed after they were
+/// listed is in the `packed-refs` read after. A read is kept only when
+/// `packed-refs` is the same file before the loose refs were read and after
+/// it was read, and when no loose ref listed was gone at its own look;
+/// otherwise it is played again, [`REF_READS`] times at most, and then said
+/// for what it is: no stable view, never a slot shaped wrong, and never a
+/// part of the refs read as the whole.
 fn read_refs(tree: &Path, gitdir: &Path) -> Result<Refs, GitError> {
-    let unreadable = |why: String| GitError::Unreadable {
-        tree: tree.display().to_string(),
-        why,
-    };
+    read_refs_with(tree, gitdir, &mut || {})
+}
+
+/// [`read_refs`], with `between` played in each read after the loose refs
+/// are read and before `packed-refs` is: the seam through which a test moves
+/// a ref there.
+fn read_refs_with(tree: &Path, gitdir: &Path, between: &mut dyn FnMut()) -> Result<Refs, GitError> {
+    settled(REF_READS, || read_refs_once(gitdir, between)).map_err(|unread| match unread {
+        Unread::Wrong(why) => GitError::Unreadable {
+            tree: tree.display().to_string(),
+            why,
+        },
+        Unread::Unsettled { tries, why } => GitError::Unsettled {
+            tree: tree.display().to_string(),
+            tries,
+            why,
+        },
+    })
+}
+
+/// Why one read of a slot's files did not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Read {
+    /// What was read is not what git makes: the slot is shaped wrong.
+    Wrong(String),
+    /// Something moved while it was read: no answer either way.
+    Moved(String),
+}
+
+/// Why a read played again until it settled did not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unread {
+    /// One of the reads found the slot shaped wrong.
+    Wrong(String),
+    /// Every one of `tries` reads met something moving, the last as `why`.
+    Unsettled { tries: u32, why: String },
+}
+
+/// Play `read` until it answers, `tries` times at most: a read that found
+/// something wrong is the answer at once, one that met something moving is
+/// played again.
+fn settled<T>(tries: u32, mut read: impl FnMut() -> Result<T, Read>) -> Result<T, Unread> {
+    let mut why = String::new();
+    for _ in 0..tries {
+        match read() {
+            Ok(answer) => return Ok(answer),
+            Err(Read::Wrong(wrong)) => return Err(Unread::Wrong(wrong)),
+            Err(Read::Moved(moved)) => why = moved,
+        }
+    }
+    Err(Unread::Unsettled { tries, why })
+}
+
+/// One read of a slot's refs ([`read_refs`]).
+fn read_refs_once(gitdir: &Path, between: &mut dyn FnMut()) -> Result<Refs, Read> {
+    let wrong = |why: String| Read::Wrong(why);
     let head_file = gitdir.join("HEAD");
-    let head = regular_file(&head_file, REF_FILE_LIMIT).map_err(unreadable)?;
+    // `HEAD` is renamed into place, never removed: absent, it is wrong.
+    let head = regular_file(&head_file, REF_FILE_LIMIT).map_err(|r| match r {
+        Read::Moved(why) | Read::Wrong(why) => Read::Wrong(why),
+    })?;
     let head = head.trim();
     let head = match head.strip_prefix("ref:") {
         Some(name) if name.trim().starts_with("refs/heads/") => {
             Head::Branch(name.trim().to_string())
         }
         Some(name) => {
-            return Err(unreadable(format!(
+            return Err(wrong(format!(
                 "HEAD points at {:?}, which is not a branch",
                 name.trim()
             )));
         }
         None if is_id(head) => Head::Detached(head.to_string()),
         None => {
-            return Err(unreadable(format!(
-                "HEAD holds {head:?}, which is no commit id"
-            )));
+            return Err(wrong(format!("HEAD holds {head:?}, which is no commit id")));
         }
     };
 
-    let mut refs = BTreeMap::new();
     let packed = gitdir.join("packed-refs");
-    // Absent only when lstat says so: any other answer is read, and the
-    // read says what is wrong rather than a slot looking packless.
-    if !absent(&std::fs::symlink_metadata(&packed)) {
-        let text = regular_file(&packed, PACKED_REFS_LIMIT).map_err(unreadable)?;
-        for line in text.lines() {
-            if line.starts_with('#') || line.starts_with('^') || line.trim().is_empty() {
-                continue;
-            }
-            let Some((id, name)) = line.split_once(' ') else {
-                return Err(unreadable(format!("packed-refs holds {line:?}")));
-            };
-            if !is_id(id) {
-                return Err(unreadable(format!("packed-refs holds {line:?}")));
-            }
-            if MIRRORED.iter().any(|ns| name.starts_with(ns)) {
-                refs.insert(name.to_string(), id.to_string());
-            }
-        }
-    }
+    let before = identity(&packed).map_err(wrong)?;
+    let mut loose_refs = BTreeMap::new();
     for ns in MIRRORED {
         let ns = ns.trim_end_matches('/');
         for dir in [gitdir.join("refs"), gitdir.join(ns)] {
             if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
-                return Err(unreadable(format!(
+                return Err(wrong(format!(
                     "{} is not a directory, and nunki follows no link in a slot's .git",
                     dir.display()
                 )));
             }
         }
-        loose(gitdir, &gitdir.join(ns), ns, &mut refs).map_err(unreadable)?;
+        loose(gitdir, &gitdir.join(ns), ns, false, &mut loose_refs)?;
     }
+    between();
+
+    let mut refs = BTreeMap::new();
+    // Absent only when the look says so: any other answer is said, rather
+    // than a slot looking packless.
+    let text = match regular_file(&packed, PACKED_REFS_LIMIT) {
+        Err(Read::Moved(_)) => String::new(),
+        read => read?,
+    };
+    let after = identity(&packed).map_err(wrong)?;
+    if before != after {
+        return Err(Read::Moved(format!(
+            "{} was rewritten while the refs were read",
+            packed.display()
+        )));
+    }
+    for line in text.lines() {
+        if line.starts_with('#') || line.starts_with('^') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((id, name)) = line.split_once(' ') else {
+            return Err(wrong(format!("packed-refs holds {line:?}")));
+        };
+        if !is_id(id) {
+            return Err(wrong(format!("packed-refs holds {line:?}")));
+        }
+        if MIRRORED.iter().any(|ns| name.starts_with(ns)) {
+            refs.insert(name.to_string(), id.to_string());
+        }
+    }
+    refs.extend(loose_refs);
+
     for name in refs.keys() {
         if name.chars().any(|c| c.is_control() || c == ' ') {
-            return Err(unreadable(format!("a ref is named {name:?}")));
+            return Err(wrong(format!("a ref is named {name:?}")));
         }
     }
     let lengths: std::collections::BTreeSet<usize> = refs
@@ -2293,55 +2392,126 @@ fn read_refs(tree: &Path, gitdir: &Path) -> Result<Refs, GitError> {
         .map(String::len)
         .collect();
     if lengths.len() > 1 {
-        return Err(unreadable("its refs mix SHA-1 and SHA-256 ids".to_string()));
+        return Err(wrong("its refs mix SHA-1 and SHA-256 ids".to_string()));
     }
     Ok(Refs { head, refs })
 }
 
-/// The loose refs under `dir`, named from `prefix`.
+/// What tells one `packed-refs` from the next: git never writes the file in
+/// place, it renames a new one over it, so a rewrite is a new inode — with,
+/// in the rare case the number is reused, its own size and times. `None`
+/// when there is none.
+fn identity(path: &Path) -> Result<Option<Vec<i128>>, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        looked => looked.map_err(|e| format!("{}: {e}", path.display()))?,
+    };
+    #[cfg(unix)]
+    let said = {
+        use std::os::unix::fs::MetadataExt as _;
+        vec![
+            i128::from(meta.dev()),
+            i128::from(meta.ino()),
+            i128::from(meta.size()),
+            i128::from(meta.mtime()),
+            i128::from(meta.mtime_nsec()),
+            i128::from(meta.ctime()),
+            i128::from(meta.ctime_nsec()),
+        ]
+    };
+    #[cfg(not(unix))]
+    let said = vec![
+        i128::from(meta.len()),
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(-1, |d| d.as_nanos() as i128),
+    ];
+    Ok(Some(said))
+}
+
+/// The loose refs under `dir`, named from `prefix`. `listed` when a listing
+/// named `dir`: then it gone is git moving it, where a namespace the slot
+/// never had is only empty.
 fn loose(
     gitdir: &Path,
     dir: &Path,
     prefix: &str,
+    listed: bool,
     refs: &mut BTreeMap<String, String>,
-) -> Result<(), String> {
+) -> Result<(), Read> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match listed {
+                true => Err(gone(dir)),
+                false => Ok(()),
+            };
+        }
+        Err(e) => return Err(Read::Wrong(format!("{}: {e}", dir.display()))),
     };
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let entry = entry.map_err(|e| Read::Wrong(format!("{}: {e}", dir.display())))?;
         let path = entry.path();
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            return Err(format!("{} is not a name a ref can have", path.display()));
+            return Err(Read::Wrong(format!(
+                "{} is not a name a ref can have",
+                path.display()
+            )));
         };
-        let full = format!("{prefix}/{name}");
-        let meta =
-            std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if meta.is_dir() {
-            loose(gitdir, &path, &full, refs)?;
-            continue;
-        }
-        if name.ends_with(".lock") {
-            continue;
-        }
-        let text = regular_file(&path, REF_FILE_LIMIT)?;
-        let text = text.trim();
-        if text.starts_with("ref:") {
-            // A symbolic ref — `origin/HEAD`, as a clone writes it. What it
-            // points at is mirrored under its own name.
-            continue;
-        }
-        if !is_id(text) {
-            return Err(format!(
-                "{} holds {text:?}, which is no object id",
-                path.strip_prefix(gitdir).unwrap_or(&path).display()
-            ));
-        }
-        refs.insert(full, text.to_string());
+        loose_ref(gitdir, &path, &format!("{prefix}/{name}"), refs)?;
     }
     Ok(())
+}
+
+/// The loose ref, or the directory of them, at `path`, named `full`, which
+/// a listing named. Gone when it is looked at, it was moved by git — packed
+/// or deleted — and the read has no stable view; a lock gone is only git
+/// done with it.
+fn loose_ref(
+    gitdir: &Path,
+    path: &Path,
+    full: &str,
+    refs: &mut BTreeMap<String, String>,
+) -> Result<(), Read> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match full.ends_with(".lock") {
+                true => Ok(()),
+                false => Err(gone(path)),
+            };
+        }
+        looked => looked.map_err(|e| Read::Wrong(format!("{}: {e}", path.display())))?,
+    };
+    if meta.is_dir() {
+        return loose(gitdir, path, full, true, refs);
+    }
+    if full.ends_with(".lock") {
+        return Ok(());
+    }
+    let text = regular_file(path, REF_FILE_LIMIT)?;
+    let text = text.trim();
+    if text.starts_with("ref:") {
+        // A symbolic ref — `origin/HEAD`, as a clone writes it. What it
+        // points at is mirrored under its own name.
+        return Ok(());
+    }
+    if !is_id(text) {
+        return Err(Read::Wrong(format!(
+            "{} holds {text:?}, which is no object id",
+            path.strip_prefix(gitdir).unwrap_or(path).display()
+        )));
+    }
+    refs.insert(full.to_string(), text.to_string());
+    Ok(())
+}
+
+/// A loose ref, or a directory of them, listed and gone when looked at.
+fn gone(path: &Path) -> Read {
+    Read::Moved(format!(
+        "{} was listed and is gone: git moved it while nunki read it",
+        path.display()
+    ))
 }
 
 /// The most a slot's `HEAD`, or one of its loose refs, may hold: an id or a
@@ -2354,16 +2524,23 @@ const PACKED_REFS_LIMIT: u64 = 64 << 20;
 
 /// The content of `path`, refused when it is anything but a regular file,
 /// or when it holds more than `limit` bytes: the agent writes these files,
-/// and the host reads them whole.
-fn regular_file(path: &Path, limit: u64) -> Result<String, String> {
+/// and the host reads them whole. Not there when it is looked at or opened
+/// is [`Read::Moved`]: what that means is the caller's to say.
+fn regular_file(path: &Path, limit: u64) -> Result<String, Read> {
     use std::io::Read as _;
-    let said = |e: std::io::Error| format!("{}: {e}", path.display());
+    let said = |e: std::io::Error| {
+        let why = format!("{}: {e}", path.display());
+        match e.kind() {
+            std::io::ErrorKind::NotFound => Read::Moved(why),
+            _ => Read::Wrong(why),
+        }
+    };
     let meta = std::fs::symlink_metadata(path).map_err(said)?;
     if !meta.is_file() {
-        return Err(format!(
+        return Err(Read::Wrong(format!(
             "{} is not a regular file, and nunki follows no link in a slot's .git",
             path.display()
-        ));
+        )));
     }
     // Never more than `limit` and one byte read, however large the file is
     // or grows to.
@@ -2372,12 +2549,12 @@ fn regular_file(path: &Path, limit: u64) -> Result<String, String> {
         .map_err(said)?
         .take(limit + 1)
         .read_to_string(&mut text)
-        .map_err(said)?;
+        .map_err(|e| Read::Wrong(format!("{}: {e}", path.display())))?;
     if text.len() as u64 > limit {
-        return Err(format!(
+        return Err(Read::Wrong(format!(
             "{} holds more than {limit} bytes, more than any such file of git's",
             path.display()
-        ));
+        )));
     }
     Ok(text)
 }
@@ -2830,6 +3007,304 @@ mod tests {
         );
     }
 
+    /// A `.git` holding `HEAD` on `main`, loose, and `packed` in a
+    /// `packed-refs`, as a clone leaves them: what the refs tests read.
+    fn refs_gitdir(dir: &Path) -> PathBuf {
+        let gitdir = dir.join(".git");
+        std::fs::create_dir_all(gitdir.join("refs/heads")).unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            gitdir.join("refs/heads/main"),
+            format!("{}\n", "a".repeat(40)),
+        )
+        .unwrap();
+        pack(&gitdir, &[("refs/heads/packed", &"b".repeat(40))]);
+        gitdir
+    }
+
+    /// Write `packed-refs` as git does: whole, into its lock, then renamed.
+    fn pack(gitdir: &Path, refs: &[(&str, &str)]) {
+        let mut text = "# pack-refs with: peeled fully-peeled sorted \n".to_string();
+        for (name, id) in refs {
+            text.push_str(&format!("{id} {name}\n"));
+        }
+        let lock = gitdir.join("packed-refs.lock");
+        std::fs::write(&lock, text).unwrap();
+        std::fs::rename(&lock, gitdir.join("packed-refs")).unwrap();
+    }
+
+    /// Write the loose ref `name` as git does: into its lock, then renamed.
+    fn update(gitdir: &Path, name: &str, id: &str) {
+        let lock = gitdir.join(format!("{name}.lock"));
+        std::fs::write(&lock, format!("{id}\n")).unwrap();
+        std::fs::rename(&lock, gitdir.join(name)).unwrap();
+    }
+
+    /// A slot with no `packed-refs` — none written yet, or none left — has
+    /// only its loose refs, read as the whole.
+    #[test]
+    fn a_slot_with_no_packed_refs_is_read_from_its_loose_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        std::fs::remove_file(gitdir.join("packed-refs")).unwrap();
+        let refs = read_refs(dir.path(), &gitdir).unwrap();
+        assert_eq!(
+            refs.refs,
+            BTreeMap::from([("refs/heads/main".to_string(), "a".repeat(40))])
+        );
+        assert_eq!(refs.head, Head::Branch("refs/heads/main".to_string()));
+    }
+
+    /// A ref both loose and packed is read at its loose id, as git reads
+    /// it: git updates a packed ref by writing it loose, and leaves the
+    /// packed line as it was.
+    #[test]
+    fn a_loose_ref_wins_over_its_packed_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        update(&gitdir, "refs/heads/packed", &"e".repeat(40));
+        let refs = read_refs(dir.path(), &gitdir).unwrap();
+        assert_eq!(refs.refs.get("refs/heads/packed"), Some(&"e".repeat(40)));
+    }
+
+    /// `pack-refs` packs a loose ref between the read of the loose refs and
+    /// the read of `packed-refs`: the ref is read, at its id, never missing.
+    #[test]
+    fn a_ref_packed_between_the_two_reads_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        let id = "c".repeat(40);
+        update(&gitdir, "refs/heads/churn", &id);
+        let mut played = 0;
+        let refs = read_refs_with(dir.path(), &gitdir, &mut || {
+            played += 1;
+            if played == 1 {
+                pack(
+                    &gitdir,
+                    &[
+                        ("refs/heads/churn", &id),
+                        ("refs/heads/packed", &"b".repeat(40)),
+                    ],
+                );
+                std::fs::remove_file(gitdir.join("refs/heads/churn")).unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(refs.refs.get("refs/heads/churn"), Some(&id));
+        assert_eq!(refs.refs.get("refs/heads/packed"), Some(&"b".repeat(40)));
+        assert_eq!(refs.refs.get("refs/heads/main"), Some(&"a".repeat(40)));
+    }
+
+    /// A packed ref deleted and made again — `packed-refs` rewritten without
+    /// it, then a loose file — between the two reads is read at its new id:
+    /// `packed-refs` changed under the read, which is played again.
+    #[test]
+    fn a_ref_deleted_and_made_again_between_the_two_reads_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        let (old, new) = ("c".repeat(40), "d".repeat(40));
+        let packed = "b".repeat(40);
+        pack(
+            &gitdir,
+            &[("refs/heads/churn", &old), ("refs/heads/packed", &packed)],
+        );
+        let mut played = 0;
+        let refs = read_refs_with(dir.path(), &gitdir, &mut || {
+            played += 1;
+            if played == 1 {
+                pack(&gitdir, &[("refs/heads/packed", &packed)]);
+                update(&gitdir, "refs/heads/churn", &new);
+            }
+        })
+        .unwrap();
+        assert_eq!(played, 2);
+        assert_eq!(refs.refs.get("refs/heads/churn"), Some(&new));
+        assert_eq!(refs.refs.get("refs/heads/packed"), Some(&packed));
+    }
+
+    /// A loose ref, or a directory of them, that a listing named and that is
+    /// gone when looked at was moved by git: no stable view, never a slot
+    /// shaped wrong and never a ref quietly left out. A lock gone is git done
+    /// with it, and a namespace the slot never had is only empty.
+    #[test]
+    fn a_loose_ref_listed_and_gone_leaves_no_stable_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        let heads = gitdir.join("refs/heads");
+        let mut refs = BTreeMap::new();
+
+        let ref_gone = loose_ref(&gitdir, &heads.join("x"), "refs/heads/x", &mut refs);
+        assert_eq!(
+            ref_gone,
+            Err(Read::Moved(format!(
+                "{} was listed and is gone: git moved it while nunki read it",
+                heads.join("x").display()
+            )))
+        );
+        let lock = heads.join("x.lock");
+        assert_eq!(
+            loose_ref(&gitdir, &lock, "refs/heads/x.lock", &mut refs),
+            Ok(())
+        );
+        std::fs::write(&lock, "not an id\n").unwrap();
+        assert_eq!(
+            loose_ref(&gitdir, &lock, "refs/heads/x.lock", &mut refs),
+            Ok(())
+        );
+
+        let dir_gone = heads.join("mission");
+        assert!(matches!(
+            loose(&gitdir, &dir_gone, "refs/heads/mission", true, &mut refs),
+            Err(Read::Moved(why)) if why.contains("mission was listed and is gone")
+        ));
+        assert_eq!(
+            loose(&gitdir, &dir_gone, "refs/heads/mission", false, &mut refs),
+            Ok(())
+        );
+        assert_eq!(refs, BTreeMap::new());
+
+        loose_ref(&gitdir, &heads.join("main"), "refs/heads/main", &mut refs).unwrap();
+        assert_eq!(refs.get("refs/heads/main"), Some(&"a".repeat(40)));
+
+        // `HEAD` is never removed by git: absent, the slot is wrong.
+        std::fs::remove_file(gitdir.join("HEAD")).unwrap();
+        assert!(matches!(
+            read_refs(dir.path(), &gitdir),
+            Err(GitError::Unreadable { why, .. }) if why.contains("HEAD: No such file")
+        ));
+    }
+
+    /// A read played again answers as soon as one does, stops at once on a
+    /// slot shaped wrong, and after its tries says it never had a stable
+    /// view, with the last thing it met moving.
+    #[test]
+    fn a_read_that_never_settles_says_so_after_its_tries() {
+        let mut played = 0;
+        let answer = settled(3, || {
+            played += 1;
+            match played {
+                1 => Err(Read::Moved("first".to_string())),
+                _ => Ok(played),
+            }
+        });
+        assert_eq!((answer, played), (Ok(2), 2));
+
+        played = 0;
+        let answer: Result<(), _> = settled(3, || {
+            played += 1;
+            Err(Read::Wrong("wrong".to_string()))
+        });
+        assert_eq!(
+            (answer, played),
+            (Err(Unread::Wrong("wrong".to_string())), 1)
+        );
+
+        played = 0;
+        let answer: Result<(), _> = settled(3, || {
+            played += 1;
+            Err(Read::Moved(format!("move {played}")))
+        });
+        let unsettled = Unread::Unsettled {
+            tries: 3,
+            why: "move 3".to_string(),
+        };
+        assert_eq!((answer, played), (Err(unsettled), 3));
+    }
+
+    /// A git that rewrites `packed-refs` under every read leaves the host
+    /// with no stable view, said as such after [`REF_READS`] reads, naming
+    /// the slot — never a slot shaped wrong, never a part of the refs.
+    #[test]
+    fn refs_git_never_stops_moving_are_said_unsettled() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        let mut played = 0u32;
+        let read = read_refs_with(dir.path(), &gitdir, &mut || {
+            played += 1;
+            let id = format!("{played:040x}");
+            pack(&gitdir, &[("refs/heads/packed", &id)]);
+        });
+        assert_eq!(played, REF_READS);
+        let Err(e @ GitError::Unsettled { .. }) = read else {
+            panic!("{read:?}")
+        };
+        let said = e.to_string();
+        assert!(said.contains(&dir.path().display().to_string()), "{said}");
+        assert!(
+            said.contains(&format!("{REF_READS} reads, none on a stable view")),
+            "{said}"
+        );
+        assert!(
+            said.contains("packed-refs was rewritten while the refs were read"),
+            "{said}"
+        );
+    }
+
+    /// Git moves a ref between loose and packed while the host reads the
+    /// refs — `update-ref` writes it loose, `pack-refs` packs it and removes
+    /// the loose file — and every read that answers holds it, at one of the
+    /// ids it had; one that does not answer says it had no stable view, and
+    /// most do answer. Supporting evidence, bounded to a second: the
+    /// deterministic proof is `a_ref_packed_between_the_two_reads_is_read`.
+    #[test]
+    fn a_ref_git_packs_while_the_refs_are_read_is_never_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitdir = refs_gitdir(dir.path());
+        let (one, two) = ("c".repeat(40), "d".repeat(40));
+        let packed = "b".repeat(40);
+        pack(
+            &gitdir,
+            &[("refs/heads/churn", &one), ("refs/heads/packed", &packed)],
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let (stop, gitdir) = (stop.clone(), gitdir.clone());
+            let (one, two, packed) = (one.clone(), two.clone(), packed.clone());
+            std::thread::spawn(move || {
+                let mut ids = [&one, &two].into_iter().cycle();
+                while !stop.load(Ordering::Relaxed) {
+                    let id = ids.next().unwrap();
+                    update(&gitdir, "refs/heads/churn", id);
+                    pack(
+                        &gitdir,
+                        &[("refs/heads/churn", id), ("refs/heads/packed", &packed)],
+                    );
+                    std::fs::remove_file(gitdir.join("refs/heads/churn")).unwrap();
+                }
+            })
+        };
+        let (mut reads, mut unsettled, mut wrong) = (0u32, 0u32, Vec::new());
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            reads += 1;
+            match read_refs(dir.path(), &gitdir) {
+                Ok(refs) => {
+                    let churned = refs.refs.get("refs/heads/churn");
+                    if !churned.is_some_and(|id| *id == one || *id == two)
+                        || refs.refs.get("refs/heads/packed") != Some(&packed)
+                        || refs.refs.get("refs/heads/main") != Some(&"a".repeat(40))
+                    {
+                        wrong.push(format!("{:?}", refs.refs));
+                    }
+                }
+                Err(GitError::Unsettled { .. }) => unsettled += 1,
+                Err(e) => wrong.push(e.to_string()),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert!(
+            unsettled < reads / 2,
+            "{unsettled} of {reads} reads had no stable view"
+        );
+        assert!(
+            wrong.is_empty(),
+            "{} of {reads} reads wrong, first: {}",
+            wrong.len(),
+            wrong[0]
+        );
+    }
+
     /// A file of a slot's `.git` is read up to its limit and refused beyond
     /// it, naming the file — exactly at the limit is read whole.
     #[test]
@@ -2838,7 +3313,9 @@ mod tests {
         let file = dir.path().join("HEAD");
         std::fs::write(&file, "x".repeat(16)).unwrap();
         assert_eq!(regular_file(&file, 16).unwrap(), "x".repeat(16));
-        let why = regular_file(&file, 15).unwrap_err();
+        let Err(Read::Wrong(why)) = regular_file(&file, 15) else {
+            panic!("a file beyond its limit is wrong")
+        };
         assert!(why.contains(&file.display().to_string()), "{why}");
         assert!(why.contains("more than 15 bytes"), "{why}");
     }
