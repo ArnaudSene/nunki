@@ -949,6 +949,31 @@ fn a_body_one_byte_over_the_forges_limit_is_refused_and_nothing_is_pushed() {
     nobody_knocked(&forge);
 }
 
+/// A body further over the limit is refused the same way, and the refusal
+/// says by how much `PR.md` must shrink: the excess, a thousand bytes here.
+/// One byte over cannot say it, since `length - limit` and `length / limit`
+/// are both 1 there.
+#[test]
+fn a_body_far_over_the_forges_limit_says_by_how_much_to_shorten_pr_md() {
+    const OVER: usize = 1_000;
+    let world = World::new(with_wiring(), Security::Agent);
+    let head = world.ready();
+    world.pr_with_a_body_of(GITHUB_BODY_LIMIT + OVER, &head);
+    let (api, forge) = untouched_forge();
+
+    let err = push::push_to(&world.project, "m1", true, &world.endpoints_at(&api)).unwrap_err();
+
+    assert!(matches!(err, PushError::BodyTooLong { .. }), "{err:?}");
+    let err = err.to_string();
+    assert!(
+        err.contains(&format!("would be {} bytes", GITHUB_BODY_LIMIT + OVER)),
+        "{err}"
+    );
+    assert!(err.contains(&format!("by {OVER} bytes at least")), "{err}");
+    world.nothing_left_the_slot();
+    nobody_knocked(&forge);
+}
+
 /// A body exactly as long as the forge takes is sent: the branch lands and
 /// the pull request is opened with that body, byte for byte.
 #[test]
