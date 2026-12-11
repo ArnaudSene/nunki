@@ -176,7 +176,7 @@ is worth**. Applied to our own work:
 
 - Edition 2024, minimum 1.89, licence Apache-2.0. One binary `nunki`, one
   library.
-- Before every commit, all five, and they must be silent — each read from
+- Before every commit, all six, and they must be silent — each read from
   its own exit code, never through a pipe:
 
   ```sh
@@ -185,10 +185,15 @@ is worth**. Applied to our own work:
   cargo test --all-features
   cargo deny check              # licences, bans, sources
   cargo audit --deny warnings   # known vulnerabilities (RustSec)
+  RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --document-private-items
   ```
 
   `cargo audit` is not redundant with `cargo deny`: CI plays both, because
   one can catch an advisory in a dependency the other lets through.
+  `cargo doc` catches a doc link that leads nowhere, which nothing else
+  reads; private items included, because a dead link is as wrong there.
+  An item under one platform's `cfg` is documented on that platform alone,
+  so CI plays it on macOS and Linux.
 
 - Module layout follows the spec, not the other way round: `harness/`
   (SPEC 4.3), `mission/` (4.1, 4.5), `state/` (4.2), `compose/` (4.2),
