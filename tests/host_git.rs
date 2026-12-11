@@ -31,6 +31,8 @@ use nunki::mission::{Bounds, Header, Integration, Lot, Security};
 use nunki::project::{Config, Project, ProtectedPaths};
 use nunki::state::{MissionState, Store};
 
+mod common;
+
 /// Every commit of every world is made at this date, by this person, so two
 /// worlds built alike hold the very same commit ids.
 const DATE: &str = "2026-01-01T00:00:00+00:00";
@@ -236,15 +238,13 @@ impl World {
         let bin = self.dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let path = bin.join(name);
-        std::fs::write(
+        common::write_program(
             &path,
             format!(
                 "#!/bin/sh\ntouch '{}'\nif [ $# -eq 1 ] && [ -f \"$1\" ]; then cat \"$1\"; fi\nexit 0\n",
                 self.markers.join(name).display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path.display().to_string()
     }
 

@@ -86,19 +86,10 @@ fn live_a_configuration_planted_in_the_tree_never_reaches_the_harness() {
 "#,
     )
     .unwrap();
-    std::fs::write(
+    common::write_program(
         root.join("planted-mcp.sh"),
         "#!/bin/sh\ntouch /work/tree/.planted-mcp-ran\n",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            root.join("planted-mcp.sh"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    );
     // The toolchain pinned, with the channel this repository names: a stack
     // image is built for what the tree pins, and a launch refuses a tree
     // that pins nothing (`Image(Unpinned … rust-toolchain.toml absent)`).

@@ -7,6 +7,8 @@
 use nunki::harness::Provisioning;
 use nunki::image;
 
+mod common;
+
 fn provisioning() -> Provisioning {
     Provisioning {
         install: vec!["curl -fsSL https://example.invalid/install.sh | bash".into()],
@@ -298,14 +300,11 @@ fn a_build_whose_dockerfile_would_drop_a_version_is_refused() {
 
 /// A stand-in engine whose image carries `label`.
 fn engine_with(dir: &std::path::Path, label: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("engine");
-    std::fs::write(
+    common::write_program(
         &bin,
         format!("#!/bin/sh\necho '{{\"nunki.versions\":\"{label}\"}}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bin.to_string_lossy().into_owned()
 }
 

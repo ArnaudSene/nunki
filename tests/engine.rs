@@ -1555,14 +1555,12 @@ fn what_is_left_of_a_run_is_named_by_its_tag() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_stop_and_its_check_never_take_tr_or_grep_from_the_path_they_were_given() {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
     let decoys = tempfile::tempdir().unwrap();
     for tool in ["tr", "grep", "sleep"] {
         let path = decoys.path().join(tool);
-        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_program(&path, "#!/bin/sh\nexit 1\n");
     }
     let path = format!(
         "{}:{}",

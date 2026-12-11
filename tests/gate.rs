@@ -1176,12 +1176,12 @@ fn live_the_battery_is_the_stacks_mounted_one_and_an_absent_one_is_red() {
     // Rewritten in place: the mount follows the file, and nothing is committed
     // — the battery is not the commit's.
     let battery = |body: &str, executable: bool| {
-        std::fs::write(&script, body).unwrap();
-        #[cfg(unix)]
-        {
+        if executable {
+            common::write_program(&script, body);
+        } else {
+            std::fs::write(&script, body).unwrap();
             use std::os::unix::fs::PermissionsExt;
-            let mode = if executable { 0o755 } else { 0o644 };
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
     };
 

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use nunki::init::{Action, Answers, Fragments, Kept, init_as, kept};
 
+mod common;
+
 /// A stack fragment file as a nunki released before today wrote it: bytes
 /// that are in the shipped list and are not today's.
 fn older(name: &str) -> String {
@@ -301,10 +303,8 @@ fn an_image_built_from_another_dockerfile_is_red() {
 
 /// A stand-in engine whose image carries nothing nunki recorded.
 fn engine(dir: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("engine");
-    std::fs::write(&bin, "#!/bin/sh\necho '{\"nunki.versions\":\"\"}'\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_program(&bin, "#!/bin/sh\necho '{\"nunki.versions\":\"\"}'\n");
     bin.to_string_lossy().into_owned()
 }
 

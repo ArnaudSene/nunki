@@ -1270,10 +1270,8 @@ fn a_fragment_without_versions_is_red_and_names_the_refresh() {
 /// A stand-in for the container engine that answers `image inspect` the way
 /// Docker does, so what nunki reads off an image is tested without one.
 fn engine(dir: &Path, answer: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("engine");
-    std::fs::write(&bin, format!("#!/bin/sh\n{answer}\n")).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_program(&bin, format!("#!/bin/sh\n{answer}\n"));
     bin.to_string_lossy().into_owned()
 }
 

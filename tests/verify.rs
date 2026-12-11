@@ -436,12 +436,7 @@ fn live_a_mission_is_driven_from_its_first_lot_to_verified() {
     std::fs::create_dir_all(&stack).unwrap();
     let executable = |name: &str, body: &str| {
         let path = stack.join(name);
-        std::fs::write(&path, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        common::write_program(&path, body);
     };
     executable(
         nunki::gate::BATTERY,
@@ -5505,13 +5500,10 @@ impl Campaigns {
         let file = stand_in.join("listing.json");
         std::fs::write(&file, serde_json::to_string(&listing).unwrap()).unwrap();
         let cargo = stand_in.join("cargo");
-        std::fs::write(
+        common::write_program(
             &cargo,
             CARGO_MUTANTS.replace("{listing}", &file.display().to_string()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (_, shipped, _) = nunki::init::fragment("rust")
             .into_iter()
             .find(|(name, _, _)| *name == nunki::mutants::SCRIPT)
@@ -5550,7 +5542,7 @@ impl Campaigns {
     fn script(&self, before: &str) {
         let fragment = self.world.project.fragment("rust");
         let script = fragment.join(nunki::mutants::SCRIPT);
-        std::fs::write(
+        common::write_program(
             &script,
             format!(
                 "#!/bin/sh\n# nunki-tool-version: echo cargo-mutants 27.1.0\n{before}\
@@ -5558,10 +5550,7 @@ impl Campaigns {
                 fragment.join("stand-in").display(),
                 fragment.join("shipped.sh").display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// The campaign, launched and read back until it is over, through the

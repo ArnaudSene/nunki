@@ -19,6 +19,8 @@ use nunki::project::{Config, Project, ProtectedPaths};
 use nunki::run::{Holder, hand_tree, handed_path};
 use nunki::slot::{Slot, add};
 
+mod common;
+
 fn git(at: &Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new("git")
         .arg("-C")
@@ -147,11 +149,7 @@ fn coder_leaves_behind(slot: &Slot, marks: &Path) -> Left {
     std::fs::create_dir_all(tree.join(".git/hooks")).unwrap();
     std::fs::create_dir_all(tree.join(".git/info")).unwrap();
     let hook = tree.join(".git/hooks/pre-commit");
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", hooked.display())).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::write_program(&hook, format!("#!/bin/sh\ntouch {}\n", hooked.display()));
     let elsewhere = marks.join("hooks");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::copy(&hook, elsewhere.join("post-commit")).unwrap();

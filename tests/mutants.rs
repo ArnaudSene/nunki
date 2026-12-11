@@ -672,12 +672,7 @@ fn live_a_campaign_is_stopped_whole_in_its_container() {
     ];
     for (name, text) in scripts {
         let file = out.join(name);
-        std::fs::write(&file, text).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        common::write_program(&file, text);
     }
     let profile = dir.path().join("profile.yml");
     std::fs::write(
@@ -842,12 +837,7 @@ fn live_a_campaign_whose_script_was_killed_is_called_off_whole_in_its_container(
     ];
     for (name, text) in scripts {
         let file = out.join(name);
-        std::fs::write(&file, text).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        common::write_program(&file, text);
     }
     let profile = nunki::run::profile_path(&project, &slot.name);
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
@@ -1007,7 +997,7 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
     // into the container below: never in the tree the campaign runs on.
     let script = dir.path().join("nunki/stacks/rust").join(mutants::SCRIPT);
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-    std::fs::write(
+    common::write_program(
         &script,
         "#!/bin/sh\n\
          # A stand-in campaign: the shape nunki reads, without the tool.\n\
@@ -1019,13 +1009,7 @@ fn live_a_campaign_is_launched_watched_and_read_back() {
          echo '{\"id\":\"src/lib.rs:1b\",\"file\":\"src/lib.rs\",\"line\":1,\
          \"description\":\"replace one with 255\"}'\n\
          echo '{\"campaign\":\"done\"}'\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     // Changed on the branch, so it is a touched file and the campaign has
     // something to run on.
     write(&tree, "src/lib.rs", "pub fn one() -> u8 { 2 }\n");
@@ -1788,7 +1772,7 @@ fn the_rust_campaign_carries_each_survivors_span_from_the_tools_listing() {
     );
     std::fs::write(dir.path().join("listing.json"), listing).unwrap();
     std::fs::write(dir.path().join("outcomes.json"), outcomes).unwrap();
-    std::fs::write(
+    common::write_program(
         bin.join("cargo"),
         format!(
             "#!/bin/sh\n\
@@ -1801,13 +1785,7 @@ fn the_rust_campaign_carries_each_survivors_span_from_the_tools_listing() {
             listing = dir.path().join("listing.json").display(),
             outcomes = dir.path().join("outcomes.json").display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("cargo"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
 
     let out = bare(std::process::Command::new("sh"))
         .arg(&script)
@@ -2485,9 +2463,7 @@ impl TwoStacks {
             let at = dir.path().join(format!("stack-{name}"));
             std::fs::create_dir_all(&at).unwrap();
             let script = at.join(mutants::SCRIPT);
-            std::fs::write(&script, body).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            common::write_program(&script, body);
             judged.push(nunki::run::Judged {
                 stack: nunki::project::Stack::new(name, sub).unwrap(),
                 scripts_at: at.display().to_string(),

@@ -8,6 +8,8 @@ use std::path::Path;
 use nunki::image;
 use nunki::project::{Config, Project, Stack};
 
+mod common;
+
 fn config(yaml: &str) -> Result<Config, String> {
     nunki::yaml::from_str(&format!("harness: claude-code\n{yaml}")).map_err(|e| e.to_string())
 }
@@ -512,17 +514,14 @@ fn a_profile_mounts_every_stack_and_reaches_what_each_needs() {
 /// A stand-in for the container engine whose image carries `label` — and
 /// whose builds all succeed, so a rebuild runs without one.
 fn engine_with(dir: &Path, label: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("engine");
-    std::fs::write(
+    common::write_program(
         &bin,
         format!(
             "#!/bin/sh\n[ \"$1\" = build ] && exit 0\n\
              echo '{{\"nunki.versions\":\"{label}\"}}'\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     bin.to_string_lossy().into_owned()
 }
 
