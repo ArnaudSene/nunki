@@ -1112,6 +1112,66 @@ fn a_volume_is_removed_by_name_and_one_the_engine_lacks_is_not_an_error() {
     assert!(err.to_string().contains("volume is in use"), "{err}");
 }
 
+/// A run's pid file is removed in the container before the run starts, by
+/// the system's shell and `PATH`; one that cannot be removed refuses the
+/// spawn, naming the file, before the client is started or the container
+/// asked about: a pid read there could be an earlier run's.
+#[test]
+fn a_pid_file_that_cannot_be_cleared_refuses_the_run_before_it_starts() {
+    use nunki::harness::spawn::Spawner;
+    let fake = std::sync::Arc::new(FakeEngine::default().with_exec_when(
+        "rm -f",
+        ExecOutput {
+            status: 1,
+            stdout: String::new(),
+            stderr: "rm: cannot remove: Read-only file system".into(),
+        },
+    ));
+    let spawner = nunki::engine::spawn::ContainerSpawner::new(
+        fake.clone(),
+        file(),
+        "nunki-demo",
+        nunki::compose::PROOF_SERVICE,
+    );
+
+    let err = spawner
+        .spawn(
+            &CommandSpec {
+                program: "/nonexistent/never-started".into(),
+                args: vec![],
+                cwd: PathBuf::from("/work/proof"),
+                env: Default::default(),
+            },
+            Path::new("/hq/runs/mutants-abc1234.log"),
+        )
+        .unwrap_err()
+        .to_string();
+
+    let pid_file = format!("{}/mutants-abc1234.pid", nunki::engine::spawn::RUN_DIR);
+    assert!(
+        err.contains(&format!("pid file {pid_file} could not be cleared")),
+        "{err}"
+    );
+    assert!(err.contains("Read-only file system"), "{err}");
+    assert_eq!(
+        fake.calls(),
+        vec![Call::Exec(
+            "nunki-demo".into(),
+            nunki::compose::PROOF_SERVICE.into(),
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!(
+                    "PATH={}; rm -f -- \"$0\"",
+                    nunki::engine::spawn::SYSTEM_PATH
+                ),
+                pid_file,
+            ],
+        )],
+        "the client started, or the container was asked about"
+    );
+}
+
 /// Every run is started carrying `NUNKI_RUN=<its session>`, as an engine
 /// option before the service: what finds what it leaves behind.
 #[test]
