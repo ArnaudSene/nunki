@@ -50,3 +50,6 @@ pub mod verify;
 pub mod versions;
 pub mod wait;
 pub mod yaml;
+
+#[cfg(test)]
+mod testing;

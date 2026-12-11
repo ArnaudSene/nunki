@@ -2454,15 +2454,14 @@ mod tests {
     fn slot_with_a_submodule(dir: &Path) -> (PathBuf, PathBuf) {
         let markers = dir.join("markers");
         std::fs::create_dir_all(&markers).unwrap();
-        let script = |name: &str| {
-            let path = dir.join(format!("{name}.sh"));
-            std::fs::write(
+        // Through the helper, not `std::fs::write` and not `std::fs::copy`:
+        // either leaves a descriptor open for writing that a fork on another
+        // thread inherits, and git then fails to run the script (`ETXTBSY`).
+        let script = |name: &str, path: PathBuf| {
+            crate::testing::write_program(
                 &path,
                 format!("#!/bin/sh\ntouch '{}'\n", markers.join(name).display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            );
             path
         };
         let tree = dir.join("slots").join("one");
@@ -2477,12 +2476,12 @@ mod tests {
         plain_git(&sub, &["commit", "-q", "--allow-empty", "-m", "s"]);
         plain_git(&tree, &["add", "sub"]);
         plain_git(&tree, &["commit", "-qm", "a gitlink"]);
-        let fsmonitor = script("fsmonitor");
+        let fsmonitor = script("fsmonitor", dir.join("fsmonitor.sh"));
         plain_git(
             &sub,
             &["config", "core.fsmonitor", &fsmonitor.display().to_string()],
         );
-        std::fs::copy(script("hook"), sub.join(".git/hooks/post-index-change")).unwrap();
+        script("hook", sub.join(".git/hooks/post-index-change"));
         (tree, markers)
     }
 
