@@ -164,9 +164,9 @@ pub enum PushError {
     /// A push that must withhold, over a `PR.md` that may still hold the
     /// section a security agent wrote under an older `nunki` (SPEC 4.5): see
     /// `old_security_headings`. Refused before anything leaves; nothing is
-    /// cut.
+    /// cut. `findings` says what was lifted, as `withheld_as` words it.
     #[error(
-        "mission {mission} stands on a FINDINGS accepted and not fixed, and the project \
+        "mission {mission} stands on {findings}, and the project \
          withholds those from the pull request, but {pr} holds what reads as a Security \
          heading — {lines} — the section a security agent wrote there under an older nunki. \
          PR.md is sent as written, so nothing was pushed. Either edit {pr} and take that \
@@ -176,6 +176,9 @@ pub enum PushError {
     SecurityHeadingInPr {
         mission: String,
         pr: String,
+        /// The findings the push stands on: accepted and not fixed, or
+        /// fixed by a named commit.
+        findings: String,
         /// Each line that fired, as `line N: <text>`, joined.
         lines: String,
     },
@@ -466,12 +469,13 @@ pub fn push_to(
     // The one transition case: a section a security agent wrote in `PR.md`
     // under an older `nunki`, which a push sending `PR.md` as written would
     // publish. Refused, never cut, and only when the push must withhold.
-    if withheld.is_some() {
+    if let Some(withheld) = &withheld {
         let found = old_security_headings(&text);
         if !found.is_empty() {
             return Err(PushError::SecurityHeadingInPr {
                 mission: id.to_string(),
                 pr: paths.pr.display().to_string(),
+                findings: withheld_as(withheld),
                 lines: found.join("; "),
             });
         }
@@ -1177,6 +1181,22 @@ pub struct Withheld {
     /// The fix the lift names, when a human lifted them with `accept
     /// --fixed-by` (#162); `None` when they were accepted and not fixed.
     pub fixed: Option<FixedBy>,
+}
+
+/// The findings a push withholds, as a refusal names what the push stands
+/// on: a `FINDINGS` accepted and not fixed, or one fixed by a named commit.
+///
+/// Never both: the latest lift alone decides fixed or accepted
+/// (`Attacked::lifted`), and [`Withheld::fixed`] holds that one word.
+fn withheld_as(withheld: &Withheld) -> String {
+    match &withheld.fixed {
+        None => "a FINDINGS accepted and not fixed".to_string(),
+        Some(fixed) => format!(
+            "a FINDINGS fixed after the security agent's last round, by commit {}, which it \
+             did not attack, and checked by {}",
+            fixed.commit, fixed.by
+        ),
+    }
 }
 
 /// A fix as the push says it: the commit, as the pull request names it, and

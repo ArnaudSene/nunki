@@ -4258,6 +4258,101 @@ fn the_latest_lift_after_the_last_round_decides_fixed_or_accepted() {
     assert!(!body.contains("They were fixed"), "{body}");
 }
 
+/// The refusal over an old Security heading names the findings the push
+/// stands on. Lifted with a plain `accept`: accepted and not fixed, and
+/// nothing about a fix.
+#[test]
+fn the_refusal_over_a_security_heading_says_the_findings_were_accepted_and_not_fixed() {
+    let (world, _) = lifted_findings(&pr_holding("## Security"), Some(findings_said()));
+
+    let err = push::push_to(&world.project, "m1", true, &world.endpoints()).unwrap_err();
+
+    assert!(
+        matches!(err, PushError::SecurityHeadingInPr { .. }),
+        "{err:?}"
+    );
+    let said = err.to_string();
+    assert!(
+        said.contains("mission m1 stands on a FINDINGS accepted and not fixed, and the project"),
+        "{said}"
+    );
+    assert!(!said.contains("fixed after"), "{said}");
+}
+
+/// Lifted with `accept --fixed-by` after the last round, the same refusal
+/// fires — the push withholds fixed findings too — and says they were fixed
+/// by that commit, never accepted and not fixed. Nothing else about it
+/// changes: refused before anything leaves, and `PR.md` is not cut.
+#[test]
+fn the_refusal_over_a_security_heading_says_the_findings_were_fixed_by_their_commit() {
+    let world = World::at(nunki::mission::Rigor::Standard);
+    let fix = world.fixed_after_the_last_round();
+    world.lifted_as(Some(&fix), &fix, T2);
+    let written = pr_holding("## Security");
+    world.pr_says(&written);
+
+    let (outcome, seen) = pushed_and_asked(&world);
+
+    let err = match outcome {
+        Err(e) => e,
+        Ok(pushed) => panic!("pushed: {pushed:?}"),
+    };
+    assert!(
+        matches!(err, PushError::SecurityHeadingInPr { .. }),
+        "{err:?}"
+    );
+    let said = err.to_string();
+    assert!(
+        said.contains(&format!(
+            "mission m1 stands on a FINDINGS fixed after the security agent's last round, by \
+             commit {}, which it did not attack, and checked by the HQ (Alex Martin), and the \
+             project withholds those",
+            &fix[..12]
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("accepted"), "{said}");
+    for part in [
+        "line 5: ## Security",
+        "nothing was pushed",
+        "the HQ may edit it",
+    ] {
+        assert!(said.contains(part), "{part:?} not in: {said}");
+    }
+    assert!(seen.is_empty(), "the forge was asked: {seen:?}");
+    assert_eq!(world.on_forge("mission/x"), None);
+    assert_eq!(pr_on_disk(&world), written);
+}
+
+/// Never both: when a plain `accept` and a `--fixed-by` both follow the last
+/// report, the refusal names what the latest of them says, as the Security
+/// section does.
+#[test]
+fn the_refusal_over_a_security_heading_names_what_the_latest_lift_says() {
+    for (fixed_first, fixed_then, says, never) in [
+        (false, true, "stands on a FINDINGS fixed after", "accepted"),
+        (
+            true,
+            false,
+            "stands on a FINDINGS accepted and not fixed",
+            "fixed after",
+        ),
+    ] {
+        let world = World::at(nunki::mission::Rigor::Standard);
+        let fix = world.fixed_after_the_last_round();
+        world.lifted_as(fixed_first.then_some(fix.as_str()), &fix, T2);
+        world.lifted_as(fixed_then.then_some(fix.as_str()), &fix, T3);
+        world.pr_says(&pr_holding("## Security"));
+
+        let said = push::push_to(&world.project, "m1", true, &world.endpoints())
+            .unwrap_err()
+            .to_string();
+
+        assert!(said.contains(says), "{says:?} not in: {said}");
+        assert!(!said.contains(never), "{never:?} in: {said}");
+    }
+}
+
 // --- `git push` authenticates with the project's token alone (SPEC 4.2) -----
 
 /// The owner's machine, as a push could find it: credential helpers at every
