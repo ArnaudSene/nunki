@@ -164,9 +164,9 @@ pub enum PushError {
     /// A push that must withhold, over a `PR.md` that may still hold the
     /// section a security agent wrote under an older `nunki` (SPEC 4.5): see
     /// `old_security_headings`. Refused before anything leaves; nothing is
-    /// cut.
+    /// cut. `findings` says what was lifted, as `withheld_as` words it.
     #[error(
-        "mission {mission} stands on a FINDINGS accepted and not fixed, and the project \
+        "mission {mission} stands on {findings}, and the project \
          withholds those from the pull request, but {pr} holds what reads as a Security \
          heading — {lines} — the section a security agent wrote there under an older nunki. \
          PR.md is sent as written, so nothing was pushed. Either edit {pr} and take that \
@@ -176,8 +176,36 @@ pub enum PushError {
     SecurityHeadingInPr {
         mission: String,
         pr: String,
+        /// The findings the push stands on: accepted and not fixed, or
+        /// fixed by a named commit.
+        findings: String,
         /// Each line that fired, as `line N: <text>`, joined.
         lines: String,
+    },
+    /// The body `nunki push` would send is longer than the forge accepts
+    /// ([`crate::forge::Forge::body_limit`]): refused before the fetch, so
+    /// nothing leaves the slot and the forge is never asked. Without it, the
+    /// branch is pushed and the forge then refuses the pull request.
+    #[error(
+        "mission {mission}: the pull request's body would be {length} bytes, and {forge} \
+         accepts at most {limit} — {added} of those bytes are what nunki adds to {pr} (the \
+         note on departures from the rigor and the Security section), the rest is {pr} \
+         itself. Counted in bytes, not characters, so a body within the limit is never \
+         refused for its length. Nothing was fetched and nothing was pushed: shorten {pr} \
+         by {over} bytes at least (the HQ may edit it) and push again"
+    )]
+    BodyTooLong {
+        mission: String,
+        pr: String,
+        forge: &'static str,
+        /// The whole body, in bytes.
+        length: usize,
+        /// The forge's limit, in bytes.
+        limit: usize,
+        /// What `nunki` adds after `PR.md`'s own text, in bytes.
+        added: usize,
+        /// By how much `length` exceeds `limit`.
+        over: usize,
     },
     #[error(transparent)]
     Mutants(#[from] crate::mutants::MutantsError),
@@ -441,16 +469,20 @@ pub fn push_to(
     // The one transition case: a section a security agent wrote in `PR.md`
     // under an older `nunki`, which a push sending `PR.md` as written would
     // publish. Refused, never cut, and only when the push must withhold.
-    if withheld.is_some() {
+    if let Some(withheld) = &withheld {
         let found = old_security_headings(&text);
         if !found.is_empty() {
             return Err(PushError::SecurityHeadingInPr {
                 mission: id.to_string(),
                 pr: paths.pr.display().to_string(),
+                findings: withheld_as(withheld),
                 lines: found.join("; "),
             });
         }
     }
+    // What `PR.md` alone gives the body, so that a refusal for its length can
+    // say how much of it `nunki` adds.
+    let from_pr = request.as_ref().map_or(0, |r| r.body.len());
     let request = request.map(|r| {
         let body = with_overrides(&r.body, state.flow.overrides());
         crate::forge::PullRequest {
@@ -488,6 +520,25 @@ pub fn push_to(
         return Err(PushError::NotOnGitHub(crate::forge::remote::shown(&remote)));
     };
     let pushed_to = crate::forge::git::url(&at.git, &repo)?;
+
+    // A body the forge would refuse, also before the fetch: the forge
+    // refuses the pull request only once the branch is on it, and a branch
+    // pushed with no pull request is what a human then mends by hand. The
+    // body is known by now; its limit is the forge's, in bytes.
+    if let Some(request) = &request {
+        let (length, limit) = (request.body.len(), forge.body_limit());
+        if length > limit {
+            return Err(PushError::BodyTooLong {
+                mission: id.to_string(),
+                pr: paths.pr.display().to_string(),
+                forge: forge.name(),
+                length,
+                limit,
+                added: length - from_pr,
+                over: length - limit,
+            });
+        }
+    }
 
     // Exactly the judged commit, by id: refused before the fetch when the
     // slot's branch is not it, and checked again on the project's side before
@@ -1130,6 +1181,22 @@ pub struct Withheld {
     /// The fix the lift names, when a human lifted them with `accept
     /// --fixed-by` (#162); `None` when they were accepted and not fixed.
     pub fixed: Option<FixedBy>,
+}
+
+/// The findings a push withholds, as a refusal names what the push stands
+/// on: a `FINDINGS` accepted and not fixed, or one fixed by a named commit.
+///
+/// Never both: the latest lift alone decides fixed or accepted
+/// (`Attacked::lifted`), and [`Withheld::fixed`] holds that one word.
+fn withheld_as(withheld: &Withheld) -> String {
+    match &withheld.fixed {
+        None => "a FINDINGS accepted and not fixed".to_string(),
+        Some(fixed) => format!(
+            "a FINDINGS fixed after the security agent's last round, by commit {}, which it \
+             did not attack, and checked by {}",
+            fixed.commit, fixed.by
+        ),
+    }
 }
 
 /// A fix as the push says it: the commit, as the pull request names it, and

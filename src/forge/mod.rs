@@ -142,10 +142,19 @@ pub enum Protection {
 /// What `nunki` asks of a forge, and nothing else: it opens one pull request,
 /// it asks whether a branch is protected, it checks the credential can read
 /// the repository, and it can say where a human would open the pull request
-/// themselves. Four questions, because those are the four `nunki` has.
+/// themselves. Four questions, because those are the four `nunki` has; and
+/// it says how long a body it accepts, which `nunki` knows without asking.
 pub trait Forge {
     /// The forge's name, for a message a human reads.
     fn name(&self) -> &'static str;
+
+    /// The longest pull request body this forge accepts, in UTF-8 bytes.
+    ///
+    /// Bytes, whatever unit the forge states its limit in: a body is never
+    /// shorter in bytes than in characters, so a body within this limit is
+    /// never one the forge refuses for its length. `nunki push` measures the
+    /// body against it before anything leaves the slot.
+    fn body_limit(&self) -> usize;
 
     /// Open the pull request, or find the one already open for this branch.
     fn open(&self, token: &str, repo: &Repo, pr: &PullRequest) -> Result<Opened, ForgeError>;

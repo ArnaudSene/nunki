@@ -2821,3 +2821,110 @@ fn a_cache_path_the_commit_tracks_files_under_is_cleaned_like_the_rest() {
         (vec!["target".to_string()], Vec::<String>::new())
     );
 }
+
+/// A stand-in `mutation.sh` that takes a second, counts its runs in
+/// `counter`, and says it tried as many mutants as it has run campaigns: a
+/// campaign read back from its own process carries its own number.
+#[cfg(target_os = "linux")]
+fn counting_stand_in(counter: &Path) -> String {
+    format!(
+        "#!/bin/sh\n# nunki-tool-version: echo stand-in 1.0\n\
+         n=$(( $(cat {c} 2>/dev/null || echo 0) + 1 ))\n\
+         echo \"$n\" > {c}\n\
+         sleep 1\n\
+         printf '{{\"campaign\":\"done\",\"tried\":%s,\"found\":%s}}\\n' \"$n\" \"$n\"\n",
+        c = counter.display()
+    )
+}
+
+#[cfg(target_os = "linux")]
+impl Volet {
+    /// Launch a campaign, `--again` when `again`, and read it until it is no
+    /// longer running. Returns what the first reading after the launch said,
+    /// and the last.
+    fn campaign_to_its_end(
+        &self,
+        again: bool,
+    ) -> (nunki::mutants::Progress, nunki::mutants::Progress) {
+        let asked = |replay| {
+            nunki::mutants::campaign(
+                &self.project,
+                &self.w.slot,
+                self.engine.clone(),
+                &self.mission,
+                "rust",
+                &nunki::mutants::Asked {
+                    base: "dev",
+                    budget_minutes: 45,
+                    replay,
+                    rigor: nunki::mission::Rigor::Critical,
+                    threshold: 80,
+                    hardening: &[],
+                },
+            )
+            .unwrap()
+        };
+        let replay = if again {
+            nunki::mutants::Replay::Now
+        } else {
+            nunki::mutants::Replay::WhenChanged
+        };
+        match asked(replay) {
+            nunki::mutants::Progress::Started { .. } => {}
+            other => panic!("the campaign was not launched: {other:?}"),
+        }
+        let first = asked(nunki::mutants::Replay::WhenChanged);
+        let started = std::time::Instant::now();
+        let mut last = first.clone();
+        while matches!(last, nunki::mutants::Progress::Running { .. })
+            && started.elapsed() < std::time::Duration::from_secs(30)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            last = asked(nunki::mutants::Replay::WhenChanged);
+        }
+        (first, last)
+    }
+}
+
+/// `nunki mission mutants --again` on content a campaign already measured,
+/// in the same proof container: the same fingerprint, so the same log and
+/// the same `/run/nunki/mutants-<fingerprint>.pid`, which nothing removes
+/// once the first campaign ends, in a tmpfs that lives as long as the
+/// container. The second campaign is read back from its own process —
+/// running while it runs, then with its own result — never from the pid the
+/// first one left, as finished at once with nothing in its log.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_campaign_asked_again_in_the_same_container_is_read_back_from_its_own_process() {
+    let v = volet();
+    let counter = v.w._dir.path().join("campaigns-run");
+    common::write_program(
+        v.project.fragment("rust").join(nunki::mutants::SCRIPT),
+        counting_stand_in(&counter),
+    );
+
+    let (_, ended) = v.campaign_to_its_end(false);
+    assert!(
+        matches!(ended, nunki::mutants::Progress::Finished { .. }),
+        "the first campaign: {ended:?}"
+    );
+    let first = nunki::mutants::read(&v.mission).unwrap().unwrap();
+    assert_eq!(first.tried, Some(1));
+
+    let (running, ended) = v.campaign_to_its_end(true);
+
+    assert!(
+        matches!(running, nunki::mutants::Progress::Running { .. }),
+        "the second campaign, just launched, read as {running:?}"
+    );
+    assert!(
+        matches!(ended, nunki::mutants::Progress::Finished { .. }),
+        "the second campaign: {ended:?}"
+    );
+    let second = nunki::mutants::read(&v.mission).unwrap().unwrap();
+    assert_eq!(
+        second.fingerprint, first.fingerprint,
+        "not the same content"
+    );
+    assert_eq!(second.tried, Some(2), "{second:?}");
+}

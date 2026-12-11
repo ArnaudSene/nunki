@@ -184,9 +184,21 @@ impl ContainerSpawner {
     /// leaves the variable unset in the container, not empty. Nor is it in
     /// the container's configuration, so `docker inspect` does not show it.
     ///
-    /// What this cannot do is keep it from the run's own processes: the
-    /// harness reads its token from its environment and from nowhere else,
-    /// so what it starts inherits it.
+    /// What this cannot do is keep it from the run's own processes. The
+    /// value is in the container's environment, as said above, and the
+    /// harness holds it. Whether what the harness starts inherits it is the
+    /// harness's doing, and it was measured once, narrowly: on 2026-12-02 an
+    /// HQ probe ran Claude Code 2.1.331 under
+    /// `--dangerously-skip-permissions` — not under nunki's own flags — and
+    /// the `bash` the harness started carried `ANTHROPIC_API_KEY` but not
+    /// `CLAUDE_CODE_OAUTH_TOKEN`: the subscription token was in the
+    /// harness's own `/proc/<pid>/environ` only, so a process reading its
+    /// own environment did not find it. Another version or other flags may
+    /// differ. Either way it stays readable by any process of the same uid
+    /// through the harness's `/proc/<pid>/environ`, which is how the code
+    /// under test can still read it: the conclusion does not change. SPEC
+    /// 4.3 still says the broader thing, that what the agent starts
+    /// inherits the token; that sentence is the owner's to narrow.
     pub fn passing_secret(mut self, name: &str, value: &str) -> Self {
         self.secrets.insert(name.to_string(), value.to_string());
         self
@@ -362,6 +374,48 @@ impl ContainerSpawner {
             .map_err(io::Error::other)
     }
 
+    /// Remove the pid file a run of this name would publish, before the run
+    /// is started.
+    ///
+    /// The name is the log's stem, and a mutation campaign's log is named
+    /// after its content's fingerprint: a second campaign on the same
+    /// content — `nunki mission mutants --again` — publishes to the same
+    /// file. The proof container is lifted only when it is down
+    /// ([`crate::exec`]), so its tmpfs, and the first campaign's file in it,
+    /// outlive the first campaign. Left there, [`Spawner::spawn`] could read
+    /// the first campaign's pid before the second's wrapper wrote its own,
+    /// and the second was read back at once as ended with nothing in its
+    /// log. Removed here, whether the earlier run ended, was killed, or its
+    /// container was left up, nothing [`Self::read_pid`] finds is older than
+    /// this spawn.
+    ///
+    /// By the system's `PATH` and shell ([`SYSTEM_PATH`]): an `rm` an agent
+    /// dropped on the container's own `PATH` could leave the file in place
+    /// and say it had not.
+    fn clear_pid_file(&self, log: &Path) -> io::Result<()> {
+        let file = Self::pid_file(log);
+        let out = self.in_container(&[
+            SYSTEM_SHELL,
+            "-c",
+            &format!("PATH={SYSTEM_PATH}; rm -f -- \"$0\""),
+            &file,
+        ])?;
+        if out.ok() {
+            return Ok(());
+        }
+        let said = out.stderr.trim();
+        let what = format!(
+            "the run's pid file {file} could not be cleared in the container before it \
+             started ({}), so the pid read there could be an earlier run's",
+            out.status
+        );
+        Err(io::Error::other(if said.is_empty() {
+            what
+        } else {
+            format!("{what}: {said}")
+        }))
+    }
+
     fn read_pid(&self, log: &Path) -> io::Result<Option<u32>> {
         let file = Self::pid_file(log);
         let out = self.in_container(&["cat", &file])?;
@@ -374,6 +428,7 @@ impl ContainerSpawner {
 
 impl Spawner for ContainerSpawner {
     fn spawn(&self, cmd: &CommandSpec, log: &Path) -> io::Result<Spawned> {
+        self.clear_pid_file(log)?;
         let client = self.command(cmd, log);
         // The client runs on the host so that its stdout — the harness's
         // structured output — lands in a file `nunki` can read.
