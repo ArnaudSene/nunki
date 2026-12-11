@@ -885,6 +885,98 @@ fn a_token_others_can_read_is_refused_and_nothing_is_pushed() {
     }
 }
 
+// --- a body the forge would refuse, refused before anything leaves ---------
+
+/// The longest pull request body GitHub takes, in UTF-8 bytes. Written here
+/// rather than read from the adapter, so that the adapter's number is pinned
+/// too.
+const GITHUB_BODY_LIMIT: usize = 65_536;
+
+impl World {
+    /// Writes a `PR.md` whose body, once `nunki` has added the Security
+    /// section a [`World::ready`] world gets from its CLEAR on `head`, is
+    /// `length` bytes. The text is made of `é`, two bytes each, so its
+    /// character count stays far below its byte count. Returns what `nunki`
+    /// adds, and the body the forge should receive.
+    fn pr_with_a_body_of(&self, length: usize, head: &str) -> (usize, String) {
+        let added = format!(
+            "\n\n## Security\n\n\
+             The security agent attacked commit `{head}` and concluded CLEAR.\n\n\
+             Its report, as it wrote it:\n\n> Attacked the build; nothing found."
+        );
+        let text = length - added.len();
+        let own = format!("{}{}", "é".repeat(text / 2), "a".repeat(text % 2));
+        self.pr_says(&format!("# feat: one returns two\n\n{own}\n"));
+        (added.len(), format!("{own}{added}"))
+    }
+}
+
+/// A body one byte longer than the forge takes is refused before the
+/// fetch: nothing leaves the slot, the forge is never asked, and the refusal
+/// names the mission, `PR.md`'s path, the length, the limit, and how much of
+/// it `nunki` adds — in bytes, though in characters the body is well within.
+#[test]
+fn a_body_one_byte_over_the_forges_limit_is_refused_and_nothing_is_pushed() {
+    let world = World::new(with_wiring(), Security::Agent);
+    let head = world.ready();
+    let (added, body) = world.pr_with_a_body_of(GITHUB_BODY_LIMIT + 1, &head);
+    assert!(
+        body.chars().count() < GITHUB_BODY_LIMIT,
+        "a body over in characters too"
+    );
+    let (api, forge) = untouched_forge();
+
+    let err = push::push_to(&world.project, "m1", true, &world.endpoints_at(&api)).unwrap_err();
+
+    assert!(matches!(err, PushError::BodyTooLong { .. }), "{err:?}");
+    let err = err.to_string();
+    let pr = world.project.hq_root.join("missions/m1/PR.md");
+    assert!(err.contains("mission m1"), "{err}");
+    assert!(err.contains(&pr.display().to_string()), "{err}");
+    assert!(
+        err.contains(&format!("would be {} bytes", GITHUB_BODY_LIMIT + 1)),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("GitHub accepts at most {GITHUB_BODY_LIMIT}")),
+        "{err}"
+    );
+    assert!(err.contains(&format!("{added} of those bytes")), "{err}");
+    assert!(err.contains("by 1 bytes at least"), "{err}");
+    assert!(err.contains("in bytes, not characters"), "{err}");
+    assert!(err.contains("nothing was pushed"), "{err}");
+    world.nothing_left_the_slot();
+    nobody_knocked(&forge);
+}
+
+/// A body exactly as long as the forge takes is sent: the branch lands and
+/// the pull request is opened with that body, byte for byte.
+#[test]
+fn a_body_at_the_forges_limit_exactly_is_pushed_and_its_pull_request_opened() {
+    let world = World::new(with_wiring(), Security::Agent);
+    let head = world.ready();
+    let (_, body) = world.pr_with_a_body_of(GITHUB_BODY_LIMIT, &head);
+    assert_eq!(body.len(), GITHUB_BODY_LIMIT);
+
+    let (api, server) = serve(vec![(
+        201,
+        r#"{"html_url":"https://github.com/o/r/pull/9"}"#,
+    )]);
+    let pushed = push::push_to(&world.project, "m1", true, &world.endpoints_at(&api)).unwrap();
+
+    assert_eq!(world.on_forge("mission/x").as_deref(), Some(head.as_str()));
+    assert_eq!(
+        pushed.pull_request,
+        push::PullRequestState::Opened(nunki::forge::Opened::Created(
+            "https://github.com/o/r/pull/9".into()
+        ))
+    );
+    let sent = &server.join().unwrap()[0];
+    let sent: serde_json::Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap())
+        .unwrap_or_else(|e| panic!("{e}: {sent}"));
+    assert_eq!(sent["body"], body);
+}
+
 /// The refusal reaches the human from the real binary, as a failure: no
 /// `pushed` line, the project's path on stderr, and a non-zero exit.
 #[test]

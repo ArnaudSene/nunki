@@ -179,6 +179,31 @@ pub enum PushError {
         /// Each line that fired, as `line N: <text>`, joined.
         lines: String,
     },
+    /// The body `nunki push` would send is longer than the forge accepts
+    /// ([`crate::forge::Forge::body_limit`]): refused before the fetch, so
+    /// nothing leaves the slot and the forge is never asked. Without it, the
+    /// branch is pushed and the forge then refuses the pull request.
+    #[error(
+        "mission {mission}: the pull request's body would be {length} bytes, and {forge} \
+         accepts at most {limit} — {added} of those bytes are what nunki adds to {pr} (the \
+         note on departures from the rigor and the Security section), the rest is {pr} \
+         itself. Counted in bytes, not characters, so a body within the limit is never \
+         refused for its length. Nothing was fetched and nothing was pushed: shorten {pr} \
+         by {over} bytes at least (the HQ may edit it) and push again"
+    )]
+    BodyTooLong {
+        mission: String,
+        pr: String,
+        forge: &'static str,
+        /// The whole body, in bytes.
+        length: usize,
+        /// The forge's limit, in bytes.
+        limit: usize,
+        /// What `nunki` adds after `PR.md`'s own text, in bytes.
+        added: usize,
+        /// By how much `length` exceeds `limit`.
+        over: usize,
+    },
     #[error(transparent)]
     Mutants(#[from] crate::mutants::MutantsError),
     #[error(transparent)]
@@ -451,6 +476,9 @@ pub fn push_to(
             });
         }
     }
+    // What `PR.md` alone gives the body, so that a refusal for its length can
+    // say how much of it `nunki` adds.
+    let from_pr = request.as_ref().map_or(0, |r| r.body.len());
     let request = request.map(|r| {
         let body = with_overrides(&r.body, state.flow.overrides());
         crate::forge::PullRequest {
@@ -488,6 +516,25 @@ pub fn push_to(
         return Err(PushError::NotOnGitHub(crate::forge::remote::shown(&remote)));
     };
     let pushed_to = crate::forge::git::url(&at.git, &repo)?;
+
+    // A body the forge would refuse, also before the fetch: the forge
+    // refuses the pull request only once the branch is on it, and a branch
+    // pushed with no pull request is what a human then mends by hand. The
+    // body is known by now; its limit is the forge's, in bytes.
+    if let Some(request) = &request {
+        let (length, limit) = (request.body.len(), forge.body_limit());
+        if length > limit {
+            return Err(PushError::BodyTooLong {
+                mission: id.to_string(),
+                pr: paths.pr.display().to_string(),
+                forge: forge.name(),
+                length,
+                limit,
+                added: length - from_pr,
+                over: length - limit,
+            });
+        }
+    }
 
     // Exactly the judged commit, by id: refused before the fetch when the
     // slot's branch is not it, and checked again on the project's side before

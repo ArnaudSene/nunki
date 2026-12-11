@@ -35,6 +35,16 @@ const HOST: &str = "github.com";
 /// `github.com.example.org`.
 const HOSTS: &[&str] = &[HOST, "ssh.github.com"];
 
+/// The longest pull request body GitHub accepts, as [`Forge::body_limit`]
+/// counts it: in UTF-8 bytes.
+///
+/// GitHub states 65,536 *characters*, and answers a longer body with 422:
+/// on 2026-12-09 a body made of `PR.md`'s 64,967 characters and what `nunki`
+/// adds to them was refused so, after the branch had been pushed. Counted in
+/// bytes, a body is never shorter than in characters, so a body within this
+/// limit is never refused for its length.
+const BODY_LIMIT: usize = 65_536;
+
 pub struct GitHub {
     api: String,
 }
@@ -74,6 +84,10 @@ pub fn repo_of_remote(remote: &str) -> Option<Repo> {
 impl Forge for GitHub {
     fn name(&self) -> &'static str {
         "GitHub"
+    }
+
+    fn body_limit(&self) -> usize {
+        BODY_LIMIT
     }
 
     fn open(&self, token: &str, repo: &Repo, pr: &PullRequest) -> Result<Opened, ForgeError> {
