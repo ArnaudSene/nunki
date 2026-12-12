@@ -2101,6 +2101,50 @@ fn a_slot_borrowing_another_repositorys_objects_is_refused() {
     }
 }
 
+/// A slot whose `.git/objects` is not a directory — absent, a file, a link
+/// — has no object store to read: refused as a slot the host cannot read,
+/// saying why, and never read as one whose entries vanished while it was
+/// walked.
+#[test]
+fn an_object_store_that_is_no_directory_is_refused() {
+    type Break = (&'static str, fn(&Path, &Path), &'static str);
+    let breaks: &[Break] = &[
+        (
+            "absent",
+            |objects, moved| std::fs::rename(objects, moved).unwrap(),
+            "objects: No such file or directory",
+        ),
+        (
+            "a file",
+            |objects, moved| {
+                std::fs::rename(objects, moved).unwrap();
+                std::fs::write(objects, "").unwrap();
+            },
+            "objects is not a directory",
+        ),
+        (
+            "a link",
+            |objects, moved| {
+                std::fs::rename(objects, moved).unwrap();
+                std::os::unix::fs::symlink(moved, objects).unwrap();
+            },
+            "objects is neither a file nor a directory",
+        ),
+    ];
+    for (name, break_it, why) in breaks {
+        let w = world();
+        let objects = w.tree.join(".git/objects");
+        break_it(&objects, &w.dir.path().join("moved"));
+        let err = nunki::git::SlotGit::open(&w.tree).unwrap_err();
+        assert!(
+            matches!(err, nunki::git::GitError::Unreadable { .. }),
+            "{name}: {err:?}"
+        );
+        let said = err.to_string();
+        assert!(said.contains(&format!("/.git/{why}")), "{name}: {said}");
+    }
+}
+
 /// A FIFO where git would open a file of the slot's object store, or where
 /// nunki reads one of its refs, is refused, naming it — never opened, so
 /// never waited on.
